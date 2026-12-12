@@ -3807,7 +3807,7 @@ async function expCatAdd(name) {
 /* The category picker, with a way to add one without leaving the card. */
 function expCatField(data) {
   const wrap = h('div', { class: 'field' });
-  function draw() {
+  function draw(focusBox) {
     wrap.innerHTML = '';
     // The list lives on the expenses screen, so reaching the editor straight from
     // a link leaves it empty — which used to make you invent a category you
@@ -3827,19 +3827,23 @@ function expCatField(data) {
     const newIn = h('input', { placeholder: 'e.g. Entertainment', maxlength: '40', style: { flex: '1', minWidth: '0' } });
     const addBtn = h('button', { class: 'btn small', type: 'button', style: { flex: 'none' }, onclick: async () => {
       const made = await expCatAdd(newIn.value);
-      if (!made) { toast('Give the category a name'); newIn.focus(); return; }
+      if (!made) { toast('Type a name for it first'); newIn.focus(); return; }
       data.expCat = made; adding = false; draw(); toast('Category added: ' + made);
     } }, 'Add');
+    newIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addBtn.click(); } });
     const row = adding
       ? h('div', { style: { display: 'flex', gap: '6px' } }, newIn, addBtn,
           h('button', { class: 'btn small secondary', type: 'button', style: { flex: 'none' },
             onclick: () => { adding = false; draw(); } }, 'Cancel'))
       : h('div', { style: { display: 'flex', gap: '6px' } }, sel,
           h('button', { class: 'btn small secondary', type: 'button', style: { flex: 'none' },
-            title: 'Add a new category', onclick: () => { adding = true; draw(); newIn.focus(); } }, '＋ New'));
+            // draw() replaces the whole field, so the box to focus is the one it
+            // is about to build — not this closure's, which by then is detached
+            title: 'Add a new category', onclick: () => { adding = true; draw(true); } }, '＋ New'));
     wrap.appendChild(h('label', null, 'Category'));
     wrap.appendChild(row);
-    if (adding) wrap.appendChild(h('div', { class: 'hint' }, 'Entertainment, Allowance to family, Pets — whatever you actually want totalled up separately.'));
+    if (adding) wrap.appendChild(h('div', { class: 'hint' }, 'Type a name and tap Add — or Enter. Entertainment, Allowance to family, Pets — whatever you actually want totalled up separately.'));
+    if (focusBox && adding) { const box = wrap.querySelector('input'); if (box) setTimeout(() => box.focus(), 0); }
   }
   let adding = false;
   draw();

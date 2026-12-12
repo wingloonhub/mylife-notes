@@ -423,6 +423,48 @@ function ordinalOf(n) {
   const s = ['th', 'st', 'nd', 'rd'], k = v % 100;
   return v + (s[(k - 20) % 10] || s[k] || s[0]);
 }
+/* Money speaks the way every other reminder does — same voice as remMessage,
+   same first-time / still-nagging split. Only the middle line differs, because
+   money has figures to state. */
+function expMessage(d, first, left) {
+  const iou = d.kind === 'iou';
+  const amt = expMoney(d.amount);
+  const hasAmt = d.amount != null && d.amount !== '' && !isNaN(parseFloat(d.amount));
+  const who = iou ? ((d.person || 'someone').trim() || 'someone') : '';
+  const owed = iou && d.dir === 'owed';
+  const title = iou
+    ? (owed ? `${who} owes you ${expFmt(left)}` : `you owe ${who} ${expFmt(left)}`)
+    : (d.title || 'that monthly bill');
+
+  if (!first) {
+    return `Love, this is still not done yet — ${title}.`
+         + `\n\nNo pressure, I'll just keep reminding you until you switch this off.`;
+  }
+  let m = `Hey love, remember ${title}?`;
+  const bits = [];
+  if (iou) {
+    if (d.what) bits.push(d.what);
+    if (d.due) bits.push('due ' + fmtDateOnly(d.due));
+    if (left !== amt) bits.push(expFmt(amt - left) + ' of ' + expFmt(amt) + ' already paid');
+  } else {
+    bits.push(d.varies
+      ? (hasAmt ? 'Around ' + expFmt(amt) + ' a month, though it changes' : 'The amount changes each month, so do check it')
+      : expFmt(amt) + ' a month');
+    if (d.expCat) bits.push(d.expCat);
+  }
+  if (bits.length) m += `\n\n${bits.join(' · ')}`;
+  m += `\n\nJust wanted to remind you before the day gets busy.`;
+  return m;
+}
+function expLateMessage(d, left, late) {
+  const owed = d.dir === 'owed';
+  const who = (d.person || 'someone').trim() || 'someone';
+  let m = `Love, ${owed ? who + ' still owes you' : 'you still owe ' + who} ${expFmt(left)}`
+        + ` — ${late} days past ${fmtDateOnly(d.due)}.`;
+  if (d.what) m += `\n\n${d.what}`;
+  m += `\n\nNo pressure, just keeping it where you can see it.`;
+  return m;
+}
 // ---- Expenses: the few sums the money reminders need ----
 const EXP_NAG = { '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000 };
 function expMoney(v) { const n = parseFloat(v); return isNaN(n) ? 0 : n; }
@@ -850,19 +892,10 @@ async function processUser(u, apiKey, project, offMin, now, debug, tgtest, wcMat
         else if (r._lastNagKey !== cur.key) fire = true;
         else if (now - (r._lastNag || 0) >= interval) fire = true;
         if (fire && (!iou || left > 0)) {
-          let msg;
-          if (iou) {
-            msg = `💸 ${owed ? who + ' owes you' : 'You owe ' + who} ${expFmt(left)}`
-                + (d.due ? ` — due ${fmtDateOnly(d.due)}` : '') + '.';
-            if (d.what) msg += `\n${d.what}`;
-            if (left !== amt) msg += `\n${expFmt(amt - left)} of ${expFmt(amt)} already paid.`;
-          } else {
-
-            msg = (d.varies && !hasAmt)
-              ? `💸 ${d.title || 'A monthly cost'} — the amount varies, so check it.`
-              : `💸 ${d.title || 'A monthly cost'} — ${amtTxt} a month.`;
-            if (d.expCat) msg += `\n${d.expCat}`;
-          }
+          // "first" means the opening nudge of this occurrence, exactly as a
+          // Reminder card means it: later ones take the still-not-done wording
+          const first = interval ? (r._lastNagKey !== cur.key) : true;
+          const msg = expMessage(d, first, left);
           let ok = true;
           try { await tg(token, moneyChat, msg); sent++; } catch (e) { ok = false; }
           if (ok) {
@@ -880,9 +913,7 @@ async function processUser(u, apiKey, project, offMin, now, debug, tgtest, wcMat
       const late = daysBetween(d.due, todayStr);
       if (late >= 7 && nowHM >= '09:00'
           && (!d._notifiedLate || daysBetween(d._notifiedLate, todayStr) >= 7)) {
-        let msg = `💸 ${owed ? who + ' still owes you' : 'You still owe ' + who} ${expFmt(left)}`
-                + ` — ${late} days past ${fmtDateOnly(d.due)}.`;
-        if (d.what) msg += `\n${d.what}`;
+        const msg = expLateMessage(d, left, late);
         try { await tg(token, moneyChat, msg); sent++; d._notifiedLate = todayStr; changed = true; } catch (e) {}
       }
     }
