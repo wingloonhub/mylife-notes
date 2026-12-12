@@ -512,3 +512,7 @@ body {
 /* ---------- Expenses: the Due tab ---------- */
 .due-when { font-size: 12px; font-weight: 700; color: var(--accent); margin-bottom: 2px; }
 .due-when.late { color: #ff8a8a; }
+
+/* a setting that cannot work as configured, said out loud rather than left to discover */
+.warn-line { font-size: 12.5px; line-height: 1.45; color: #ffd27d; background: rgba(255, 180, 60, .09);
+  border: 1px solid rgba(255, 180, 60, .28); border-radius: 10px; padding: 8px 10px; margin: 2px 2px 0; }

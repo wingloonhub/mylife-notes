@@ -1091,19 +1091,21 @@ function buildEditor(cat, data, amOwner) {
         a(field('Who', data, 'person', { placeholder: 'e.g. Mum' }));
         a(field('Amount (MYR)', data, 'amount', { type: 'number', inputmode: 'decimal', step: '0.01', placeholder: 'e.g. 250' }));
         a(field('What for', data, 'what', { placeholder: 'e.g. Concert tickets' }));
-        a(field('Pay back by (optional)', data, 'due', { type: 'date' }));
-        a(field('Notes', data, 'notes', { type: 'textarea' }));
+        // the date sits right against the Reminder block, which counts down to it
+        const dueF = field('Pay back by (optional)', data, 'due', { type: 'date' });
+        a(dueF);
         a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } }, 'It stays on the IOU list, counted either way, until you tap ✓ to settle it.'));
-        a(expRemindSection(data));
+        a(expRemindSection(data, dueF));
+        a(field('Notes', data, 'notes', { type: 'textarea' }));
       } else {
         a(field('What for', data, 'title', { placeholder: 'e.g. Netflix' }));
         a(field('Amount a month (MYR)', data, 'amount', { type: 'number', inputmode: 'decimal', step: '0.01', placeholder: 'e.g. 54.90' }));
-        if (data.expCat == null) data.expCat = 'Subscription';
         a(expCatField(data));
-        a(field('Charged on day of the month (optional)', data, 'day', { type: 'number', inputmode: 'numeric',
-          placeholder: 'e.g. 15', hint: '1–31. Puts the list in the order you actually pay things, and is what a reminder counts down to.' }));
+        const dayF = field('Charged on day of the month', data, 'day', { type: 'number', inputmode: 'numeric',
+          placeholder: 'e.g. 15', hint: '1–31. Puts the list in the order you actually pay things, and is what a reminder counts down to.' });
+        a(dayF);
+        a(expRemindSection(data, dayF));
         a(field('Notes', data, 'notes', { type: 'textarea' }));
-        a(expRemindSection(data));
       }
       break;
     }
@@ -3785,6 +3787,15 @@ function expCatField(data) {
   const wrap = h('div', { class: 'field' });
   function draw() {
     wrap.innerHTML = '';
+    // The list lives on the expenses screen, so reaching the editor straight from
+    // a link leaves it empty — which used to make you invent a category you
+    // already had. Fetch it once, then redraw with the real options.
+    if (!_expCatsLoaded) {
+      expCatsLoad([]).then(() => { if (!adding || !data.expCat) draw(); }).catch(() => {});
+      wrap.appendChild(h('label', null, 'Category'));
+      wrap.appendChild(h('div', { class: 'hint' }, 'Loading your categories…'));
+      return;
+    }
     const opts = EXP_CATS.slice();
     if (data.expCat && !opts.includes(data.expCat)) opts.unshift(data.expCat);
     if (!data.expCat) data.expCat = opts[0] || '';
@@ -3935,17 +3946,54 @@ function expTurnOff(item, after) {
 const EXP_LEADS = [{ value: '0', label: 'On the day' }, { value: '1', label: '1 day before' },
                    { value: '2', label: '2 days before' }, { value: '3', label: '3 days before' },
                    { value: '5', label: '5 days before' }, { value: '7', label: 'A week before' }];
-function expRemindSection(data) {
+/* The Reminder block on an expense. It is handed the date field that sits just
+   above it — the day of the month, or the pay-back date — because a reminder
+   with no date to count down to can never go off, and the old version left you
+   to notice that yourself. Now it names the date it is using, and says so
+   plainly when there isn't one. */
+function expRemindSection(data, dateField) {
   const iou = data.kind === 'iou';
   const box = h('div');
   if (data.remind == null) data.remind = false;
   if (data.remindLead == null) data.remindLead = iou ? '3' : '1';
   if (data.remindTime == null) data.remindTime = '09:00';
   if (iou && data.remindNag == null) data.remindNag = true;
+  const dateInput = dateField ? dateField.querySelector('input') : null;
+  const ord = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'));
 
   const inner = h('div', { style: { display: data.remind ? '' : 'none' } });
+  const dateLine = h('div');
+  const paintDate = () => {
+    dateLine.innerHTML = '';
+    const day = parseInt(data.day, 10);
+    const has = iou ? /^\d{4}-\d{2}-\d{2}$/.test(data.due || '') : (day >= 1 && day <= 31);
+    if (has) {
+      dateLine.appendChild(h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
+        iou ? ('Counting down to ' + fmtDate(data.due) + ' — the “Pay back by” date just above.')
+            : ('Counting down to the ' + ord(day) + ' of each month — the day just above. '
+               + 'If a month is shorter, it uses the last day.')));
+      return;
+    }
+    const fix = h('button', { class: 'btn small', type: 'button', style: { marginTop: '6px' } },
+      iou ? 'Pick a date above' : 'Use today, the ' + ord(new Date().getDate()));
+    fix.onclick = () => {
+      if (iou) { if (dateInput) { dateInput.focus(); try { dateInput.showPicker(); } catch (e) {} } return; }
+      data.day = String(new Date().getDate());
+      if (dateInput) dateInput.value = data.day;
+      paintDate();
+    };
+    dateLine.appendChild(h('div', { class: 'warn-line' },
+      iou ? '⚠ No “Pay back by” date above, so there is nothing to count down to — this reminder will never go off.'
+          : '⚠ No day of the month above, so there is nothing to count down to — this reminder will never go off.'));
+    dateLine.appendChild(fix);
+  };
+  // the date lives in its own field above; keep this in step as it is typed
+  if (dateInput) dateInput.addEventListener('input', paintDate);
+
   const rebuild = () => {
     inner.innerHTML = '';
+    inner.appendChild(dateLine);
+    paintDate();
     inner.appendChild(selectField('When', data, 'remindLead', EXP_LEADS));
     inner.appendChild(field('Time of day', data, 'remindTime', { type: 'time' }));
     if (data.remindFreq == null) data.remindFreq = 'once';
@@ -3965,9 +4013,6 @@ function expRemindSection(data) {
       nagBtn.onclick = () => { data.remindNag = !data.remindNag; nagBtn.className = 'btn small ' + (data.remindNag ? '' : 'secondary');
         nagBtn.textContent = (data.remindNag ? '✓ ' : '') + 'Keep nudging me weekly if it goes past the date'; };
       inner.appendChild(h('div', { class: 'field' }, nagBtn));
-      inner.appendChild(h('div', { class: 'hint' }, 'Needs a "Pay back by" date above — without one there is nothing to count down to.'));
-    } else {
-      inner.appendChild(h('div', { class: 'hint' }, 'Needs a "charged on day of the month" above. You get one message a month, not one a day.'));
     }
   };
   rebuild();
@@ -3976,9 +4021,19 @@ function expRemindSection(data) {
   const btn = h('button', { class: 'btn small ' + (data.remind ? '' : 'secondary'), type: 'button' }, lbl());
   btn.onclick = () => {
     data.remind = !data.remind;
+    // switching it on with no day set would make a reminder that never fires;
+    // today's date is a guess you can see and change, which beats silence
+    if (data.remind && !iou) {
+      const day = parseInt(data.day, 10);
+      if (!(day >= 1 && day <= 31)) {
+        data.day = String(new Date().getDate());
+        if (dateInput) dateInput.value = data.day;
+      }
+    }
     btn.className = 'btn small ' + (data.remind ? '' : 'secondary');
     btn.textContent = lbl();
     inner.style.display = data.remind ? '' : 'none';
+    if (data.remind) paintDate();
   };
   box.appendChild(h('div', { class: 'section-title' }, 'Reminder'));
   box.appendChild(h('div', { class: 'field' }, btn));
