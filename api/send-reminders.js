@@ -510,10 +510,18 @@ function msOnBreak(d, dateStr) {
   return (Array.isArray(d.breaks) ? d.breaks : [])
     .some(b => b && b.from && b.to && b.to >= b.from && dateStr >= b.from && dateStr <= b.to);
 }
+/* One occurrence the user waved off with the bell — "not this time". Must
+   match the app's myschedSkipped, or a day the app shows as skipped would
+   still get its reminder. */
+function msSkipped(d, dateStr) {
+  return (Array.isArray(d.skips) ? d.skips : []).indexOf(dateStr) >= 0;
+}
 function msOccursOn(d, dayMs) { // dayMs = UTC ms at local midnight of the date in question
   const anchorMs = d.startDate ? Date.UTC(+d.startDate.slice(0, 4), +d.startDate.slice(5, 7) - 1, +d.startDate.slice(8, 10)) : null;
   if (anchorMs != null && dayMs < anchorMs) return false;
-  if (msOnBreak(d, msDateStr(dayMs))) return false;   // on a break — no reminders until it resumes
+  const ds0 = msDateStr(dayMs);
+  if (msOnBreak(d, ds0)) return false;   // on a break — no reminders until it resumes
+  if (msSkipped(d, ds0)) return false;   // skipped just this once — the series is untouched
   const iv = Math.max(1, parseInt(d.interval, 10) || 1);
   const freq = msFreq(d);
   const dt = new Date(dayMs);

@@ -2544,7 +2544,9 @@ function summary(cat, data, opts = {}) {
         const n = myschedNextOccur(data);
         const br = myschedBreakNow(data);
         return { title: data.title || 'Schedule', meta: ['🔁 ' + myschedFreqLabel(data) + (data.time ? ' · ' + fmtHM(data.time) : ''),
-          br ? '⏸ On a break until ' + fmtDate(br.to) : '', n ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
+          br ? '⏸ On a break until ' + fmtDate(br.to) : '',
+          myschedSkipNext(data) ? '⏭ Skipping ' + fmtDate(myschedSkipNext(data)) : '',
+          n ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
       }
       if (data.cardType === 'trip') {
         return { title: data.title || 'Trip', meta: ['🧳 In ' + fmtDT(data.when), data.endDate ? 'Out ' + fmtDate(data.endDate) + (data.end ? ', ' + fmtHM(data.end) : '') : '', data.location].filter(Boolean).join(' · ') };
@@ -5065,6 +5067,20 @@ function myschedBreaks(d) {
 function myschedOnBreak(d, dateStr) {
   return myschedBreaks(d).some(b => dateStr >= b.from && dateStr <= b.to);
 }
+/* Skipping one occurrence. Turning the bell off on a recurring card means
+   "not this time" — this Tuesday's class is off, the series carries on. Kept
+   as dates, the same shape as a break, so everything that already respects a
+   break respects these too: the calendar, the next-occurrence scan, the row,
+   and the reminders the server sends. */
+function myschedSkips(d) {
+  return (Array.isArray(d.skips) ? d.skips : []).filter(x => /^\d{4}-\d{2}-\d{2}$/.test(x || ''));
+}
+function myschedSkipped(d, dateStr) { return myschedSkips(d).indexOf(dateStr) >= 0; }
+/* the next skip still ahead of us — what the bell offers to put back */
+function myschedSkipNext(d) {
+  const today = localDateStr(new Date());
+  return myschedSkips(d).filter(x => x >= today).sort()[0] || null;
+}
 /* the break covering today, if there is one — for the "paused" note on a card */
 function myschedBreakNow(d) {
   const today = localDateStr(new Date());
@@ -5075,7 +5091,9 @@ function myschedOccursOn(d, dt) {
   const anchor = d.startDate ? new Date(d.startDate + 'T00:00') : null;
   const day0 = new Date(dt); day0.setHours(0, 0, 0, 0);
   if (anchor && day0 < anchor) return false;
-  if (myschedOnBreak(d, localDateStr(day0))) return false;   // on a break — nothing happens, and it resumes after
+  const ds0 = localDateStr(day0);
+  if (myschedOnBreak(d, ds0)) return false;   // on a break — nothing happens, and it resumes after
+  if (myschedSkipped(d, ds0)) return false;   // skipped just this once — the series is untouched
   const iv = Math.max(1, parseInt(d.interval, 10) || 1);
   const freq = myschedFreq(d);
   if (freq === 'daily') {
@@ -5272,14 +5290,42 @@ async function renderMySchedScreen(listEl, items, sub) {
     for (const it of list) {
       const btns = [];
       if (tab !== 'past') {
-        const isOff = off(it);
-        btns.push(h('button', { class: 'iconbtn small', type: 'button', title: isOff ? 'Put back on Upcoming' : 'Cancel this one (reminders off)', onclick: async (e) => {
-          e.stopPropagation();
-          it.data.done = !it.data.done;
-          try { await DB.saveItem(it); } catch (x) {}
-          toast(it.data.done ? 'Cancelled — moved to the Cancelled tab' : 'Back on Upcoming — reminders on');
-          render();
-        } }, isOff ? '🔔' : '🔕'));
+        const dd = it.data || {};
+        if (dd.schedType === 'recur') {
+          /* A recurring card has many days in it, so the bell means "not this
+             time", not "never again" — it skips the next occurrence and the
+             series carries on by itself, the way it does after a break. */
+          const pending = myschedSkipNext(dd);
+          btns.push(h('button', { class: 'iconbtn small', type: 'button',
+            title: pending ? ('Put ' + fmtDate(pending) + ' back on') : 'Skip just the next one — the series carries on',
+            onclick: async (e) => {
+              e.stopPropagation();
+              const today = localDateStr(new Date());
+              if (pending) {
+                dd.skips = myschedSkips(dd).filter(x => x !== pending);
+                try { await DB.saveItem(it); } catch (x) {}
+                toast('Back on for ' + fmtDate(pending));
+              } else {
+                const nxt = myschedNextOccur(dd, new Date());
+                if (!nxt) { toast('Nothing left in this series to skip'); return; }
+                const ds = localDateStr(nxt);
+                // keep only what is still ahead, so the list cannot grow forever
+                dd.skips = myschedSkips(dd).filter(x => x >= today).concat([ds]);
+                try { await DB.saveItem(it); } catch (x) {}
+                toast('Skipping ' + fmtDate(ds) + ' — the rest carries on');
+              }
+              render();
+            } }, pending ? '🔔' : '🔕'));
+        } else {
+          const isOff = off(it);
+          btns.push(h('button', { class: 'iconbtn small', type: 'button', title: isOff ? 'Put back on Upcoming' : 'Cancel this one (reminders off)', onclick: async (e) => {
+            e.stopPropagation();
+            it.data.done = !it.data.done;
+            try { await DB.saveItem(it); } catch (x) {}
+            toast(it.data.done ? 'Cancelled — moved to the Cancelled tab' : 'Back on Upcoming — reminders on');
+            render();
+          } }, isOff ? '🔔' : '🔕'));
+        }
       }
       const action = btns.length ? h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' } }, ...btns) : null;
       try { // one bad card must not blank the rest of the list
