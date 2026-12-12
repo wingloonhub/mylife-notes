@@ -2383,15 +2383,7 @@ async function renderDetail(cat, item) {
     }
     case 'expenses': {
       if (data.kind === 'iou') {
-        const owed = data.dir === 'owed';
-        a(h('div', { class: 'detail-card' },
-          h('h3', null, data.person || 'Someone'),
-          h('div', { class: 'big-total', style: { color: owed ? 'var(--green, #3ec98a)' : '#ff8a8a' } }, fmtMYR(data.amount)),
-          h('div', { class: 'big-total-sub' }, owed ? 'they owe you' : 'you owe them'),
-          kv('What for', data.what),
-          kv('Pay back by', data.due && fmtDate(data.due)),
-          kv('Status', data.settled ? '✓ Settled' : 'Outstanding'),
-          kv('Notes', data.notes)));
+        a(iouView(item));
       } else {
         a(h('div', { class: 'detail-card' },
           h('h3', null, data.title || 'Expense'),
@@ -2533,9 +2525,12 @@ function summary(cat, data) {
     case 'expenses': {
       if (data.kind === 'iou') {
         const owed = data.dir === 'owed';
+        const total = parseFloat(data.amount) || 0, left = expLeft(data), paid = total - left;
         return { title: data.person || 'Someone',
-          meta: [(owed ? 'owes you ' : 'you owe ') + fmtMYR(data.amount), data.what,
-                 data.due && ('by ' + fmtDate(data.due)), data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
+          meta: [(owed ? 'owes you ' : 'you owe ') + fmtMYR(left),
+                 (paid > 0 && left > 0) ? ('paid ' + fmtMYR(paid) + ' of ' + fmtMYR(total)) : '',
+                 data.what, data.due && ('by ' + fmtDate(data.due)),
+                 data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
       }
       return { title: data.title || 'Expense',
         meta: [fmtMYR(data.amount) + ' a month', data.expCat, data.day ? ('day ' + data.day) : '',
@@ -3444,7 +3439,7 @@ function homeCount(cat, items) {
     case 'expenses': {
       const n = v => { const x = parseFloat(v); return isNaN(x) ? 0 : x; };
       const month = items.filter(it => d(it).kind !== 'iou' && !d(it).stopped).reduce((t, it) => t + n(d(it).amount), 0);
-      const owe = items.filter(it => d(it).kind === 'iou' && !d(it).settled && d(it).dir !== 'owed').reduce((t, it) => t + n(d(it).amount), 0);
+      const owe = items.filter(it => d(it).kind === 'iou' && !d(it).settled && d(it).dir !== 'owed').reduce((t, it) => t + expLeft(d(it)), 0);
       return fmtMYR(month) + ' a month' + (owe ? ' · you owe ' + fmtMYR(owe) : '');
     }
     case 'party': return plural(items.filter(it => !partyIsArchived(it)).length, 'upcoming party', 'upcoming parties');
@@ -3720,6 +3715,114 @@ const expAmt = it => { const n = parseFloat((it.data || {}).amount); return isNa
 const expLive = it => !(it.data || {}).stopped;          // a paused cost is not being paid
 const expOpen = it => !(it.data || {}).settled;          // an IOU still outstanding
 
+/* ---- Part payments on an IOU ----
+   An amount owed is rarely settled in one go, so each payment is recorded with
+   its date and what it was for, and the card carries the balance rather than
+   the original figure. The totals, the list rows and the home tile all count
+   what is LEFT, so "you owe" means what you still owe. */
+const expPayments = d => (Array.isArray(d.payments) ? d.payments : [])
+  .filter(p => p && p.amount !== '' && p.amount != null && !isNaN(parseFloat(p.amount)));
+const expPaid = d => expPayments(d).reduce((n, p) => n + (parseFloat(p.amount) || 0), 0);
+const expLeft = d => Math.max(0, (parseFloat(d.amount) || 0) - expPaid(d));
+/* Paid off in full settles itself; taking a payment back re-opens it. Anything
+   settled by hand (written off, squared up another way) is left alone. */
+function expSyncSettled(d) {
+  const total = parseFloat(d.amount) || 0;
+  if (total > 0 && expPaid(d) >= total) { if (!d.settled) { d.settled = true; d.settledAt = Date.now(); } return; }
+  if (d.settled && d.settledBy === 'payments') { d.settled = false; d.settledAt = 0; d.settledBy = ''; }
+}
+
+/* The IOU card: what is left, what has been paid, and a place to add the next payment. */
+function iouView(item) {
+  const host = h('div');
+  const d = item.data || {};
+  if (!Array.isArray(d.payments)) d.payments = [];
+  const kv = (k, v) => v ? h('div', { class: 'kv' }, h('span', { class: 'k' }, k), h('span', { class: 'v' }, v)) : null;
+
+  async function save(msg) {
+    const before = !!d.settled;
+    const total = parseFloat(d.amount) || 0;
+    if (total > 0 && expPaid(d) >= total && !before) d.settledBy = 'payments';
+    expSyncSettled(d);
+    try { await DB.saveItem(item); } catch (e) { toast('Could not save that'); return; }
+    if (!before && d.settled) toast('Paid off in full — settled ✓');
+    else if (before && !d.settled) toast('Back on the IOU list');
+    else if (msg) toast(msg);
+    draw();
+  }
+
+  function draw() {
+    host.innerHTML = '';
+    const owed = d.dir === 'owed';
+    const total = parseFloat(d.amount) || 0;
+    const paid = expPaid(d);
+    const left = Math.max(0, total - paid);
+    const done = left === 0 && total > 0;
+    const pct = total > 0 ? Math.min(100, Math.round((paid / total) * 100)) : 0;
+
+    const head = h('div', { class: 'detail-card' },
+      h('h3', null, d.person || 'Someone'),
+      h('div', { class: 'big-total', style: { color: done ? 'var(--green, #3ec98a)' : (owed ? 'var(--green, #3ec98a)' : '#ff8a8a') } }, fmtMYR(left)),
+      h('div', { class: 'big-total-sub' }, done ? 'nothing left — paid in full'
+        : (owed ? 'still to come back to you' : 'still for you to pay')),
+      paid > 0 ? h('div', { class: 'iou-bar' }, h('span', { style: { width: pct + '%' } })) : null,
+      paid > 0 ? h('div', { class: 'iou-bar-note' }, fmtMYR(paid) + ' of ' + fmtMYR(total) + ' paid · ' + pct + '%') : null,
+      kv('Agreed', fmtMYR(total)),
+      kv('What for', d.what),
+      kv('Pay back by', d.due && fmtDate(d.due)),
+      kv('Status', d.settled ? '✓ Settled' : 'Outstanding'),
+      kv('Notes', d.notes));
+    host.appendChild(head);
+
+    // ---- record the next payment ----
+    const dateIn = h('input', { type: 'date', value: localDateStr(new Date()) });
+    const amtIn = h('input', { type: 'number', inputmode: 'decimal', step: '0.01',
+      placeholder: left > 0 ? fmtMYR(left).replace('RM ', '') : '0.00' });
+    const noteIn = h('input', { placeholder: 'e.g. bank transfer' });
+    const addBtn = h('button', { class: 'btn', type: 'button', onclick: async () => {
+      const amt = parseFloat(amtIn.value !== '' ? amtIn.value : left);
+      if (isNaN(amt) || amt <= 0) { toast('Enter how much was paid'); amtIn.focus(); return; }
+      d.payments.push({ date: dateIn.value || localDateStr(new Date()), amount: String(amt), note: noteIn.value.trim() });
+      await save('Payment recorded');
+    } }, '+ Record a payment');
+    host.appendChild(h('div', { class: 'detail-card' },
+      h('div', { class: 'section-title' }, owed ? 'They paid me' : 'I paid them'),
+      h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
+        left > 0 ? 'Leave the amount blank to pay off the whole ' + fmtMYR(left) + ' left.' : 'Already paid in full — any more is recorded all the same.'),
+      h('div', { class: 'row2' },
+        h('div', { class: 'field' }, h('label', { style: { fontSize: '12px' } }, 'When'), dateIn),
+        h('div', { class: 'field' }, h('label', { style: { fontSize: '12px' } }, 'How much (MYR)'), amtIn)),
+      h('div', { class: 'field' }, h('label', { style: { fontSize: '12px' } }, 'Note (optional)'), noteIn),
+      addBtn));
+
+    // ---- what has been paid so far ----
+    const pays = expPayments(d).map((p, i) => ({ p, i }))
+      .sort((x, y) => String(y.p.date || '').localeCompare(String(x.p.date || '')));
+    const hist = h('div', { class: 'detail-card' },
+      h('div', { class: 'section-title' }, 'Payment history' + (pays.length ? ' (' + pays.length + ')' : '')));
+    if (!pays.length) {
+      hist.appendChild(h('div', { class: 'hint', style: { margin: '2px' } }, 'Nothing paid yet. The first payment you record shows up here.'));
+    } else {
+      pays.forEach(({ p, i }) => {
+        hist.appendChild(h('div', { class: 'iou-pay' },
+          h('div', { class: 'main' },
+            h('div', { class: 'amt' }, fmtMYR(p.amount)),
+            h('div', { class: 'meta' }, [p.date ? fmtDate(p.date) : 'No date', p.note].filter(Boolean).join(' · '))),
+          h('button', { class: 'del-x', type: 'button', title: 'Remove this payment', onclick: async () => {
+            if (!confirmDel('Remove this ' + fmtMYR(p.amount) + ' payment? The balance goes back up.')) return;
+            d.payments.splice(d.payments.indexOf(p), 1);
+            await save('Payment removed');
+          } }, '✕')));
+      });
+      hist.appendChild(h('div', { class: 'kv', style: { borderTop: '1px solid var(--line)', marginTop: '4px' } },
+        h('span', { class: 'k' }, 'Still owing'), h('span', { class: 'v' }, fmtMYR(left))));
+    }
+    host.appendChild(hist);
+  }
+  draw();
+  return host;
+}
+
 async function renderExpensesScreen(listEl, items, sub) {
   let tab = (sub === 'iou' || sub === 'settled') ? sub : 'monthly';
   const tabsEl = h('div', { class: 'tabs' });
@@ -3760,8 +3863,8 @@ async function renderExpensesScreen(listEl, items, sub) {
     }
     const open = L.iou;
     if (!open.length && tab === 'iou') return null;
-    const owe = open.filter(it => (it.data || {}).dir !== 'owed').reduce((n, it) => n + expAmt(it), 0);
-    const owed = open.filter(it => (it.data || {}).dir === 'owed').reduce((n, it) => n + expAmt(it), 0);
+    const owe = open.filter(it => (it.data || {}).dir !== 'owed').reduce((n, it) => n + expLeft(it.data || {}), 0);
+    const owed = open.filter(it => (it.data || {}).dir === 'owed').reduce((n, it) => n + expLeft(it.data || {}), 0);
     if (tab === 'settled') return null;
     return h('div', { class: 'detail-card' },
       h('div', { class: 'kv' }, h('span', { class: 'k' }, 'You owe'), h('span', { class: 'v', style: { color: '#ff8a8a' } }, fmtMYR(owe))),
@@ -3817,6 +3920,7 @@ async function renderExpensesScreen(listEl, items, sub) {
             e.stopPropagation();
             d.settled = !d.settled;
             d.settledAt = d.settled ? Date.now() : 0;
+            d.settledBy = d.settled ? 'hand' : '';   // settled by hand: payments won't re-open it
             try { await DB.saveItem(it); } catch (x) {}
             toast(d.settled ? 'Settled' : 'Back on the IOU list');
             render();
