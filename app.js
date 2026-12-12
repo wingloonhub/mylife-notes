@@ -6108,6 +6108,71 @@ function routeChanged() {
   homeScreen();
 }
 
+/* ----- Connected apps: one pairing key that lets another app of yours (MyTrip)
+   put trips straight onto My Schedule. The key lives in your own data, so
+   clearing it here cuts every connected app off at once. ----- */
+function makeConnectKey() {
+  const b = new Uint8Array(24);
+  (window.crypto || window.msCrypto).getRandomValues(b);
+  return [...b].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+function connectedAppsSection() {
+  const wrap = h('div');
+  let conn = null;              // { key, createdAt } once loaded
+  const draw = () => {
+    wrap.innerHTML = '';
+    wrap.appendChild(h('div', { class: 'section-title' }, 'Connected apps'));
+    wrap.appendChild(h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
+      'A pairing key lets another app of yours — MyTrip — put a trip straight onto My Schedule and keep it in step when the trip changes. Paste the key into MyTrip → Admin → MyLife Hub.'));
+    if (conn === null) { wrap.appendChild(h('div', { class: 'spinner' })); return; }
+    if (!conn.key) {
+      wrap.appendChild(h('button', { class: 'btn secondary', type: 'button', onclick: async () => {
+        const key = makeConnectKey();
+        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: { key, createdAt: Date.now() } }); }
+        catch (e) { toast('Could not create a key'); return; }
+        conn = { key, createdAt: Date.now() };
+        toast('Pairing key created');
+        draw();
+      } }, '🔗 Create a pairing key'));
+      return;
+    }
+    // masked until you tap Show, like the Telegram token above it
+    const box = h('input', { type: 'password', value: conn.key, readonly: 'readonly',
+      autocapitalize: 'none', autocomplete: 'off', spellcheck: 'false',
+      style: { flex: '1', minWidth: '0', fontFamily: 'monospace', fontSize: '13px' } });
+    const eye = h('button', { class: 'btn small secondary', type: 'button', style: { flex: 'none' },
+      onclick: () => { const show = box.type === 'password'; box.type = show ? 'text' : 'password'; eye.textContent = show ? 'Hide' : 'Show'; } }, 'Show');
+    wrap.appendChild(h('div', { class: 'field' }, h('label', null, 'Pairing key'),
+      h('div', { style: { display: 'flex', gap: '6px' } }, box, eye),
+      h('div', { class: 'hint' }, 'Created ' + fmtDate(new Date(conn.createdAt || Date.now()).toISOString()) + '. Treat it like a password.')));
+    wrap.appendChild(h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+      h('button', { class: 'btn small', type: 'button', onclick: async () => {
+        try { await navigator.clipboard.writeText(conn.key); toast('Key copied'); }
+        catch (e) { box.type = 'text'; eye.textContent = 'Hide'; box.select(); toast('Copy it by hand — tap and hold'); }
+      } }, '📋 Copy key'),
+      h('button', { class: 'btn small secondary', type: 'button', onclick: async () => {
+        if (!confirmDel('Create a new key? Any app using the old one stops syncing until you paste the new key into it.')) return;
+        const key = makeConnectKey();
+        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: { key, createdAt: Date.now() } }); } catch (e) { toast('Could not replace the key'); return; }
+        conn = { key, createdAt: Date.now() };
+        toast('New key created — paste it into MyTrip');
+        draw();
+      } }, '↻ New key'),
+      h('button', { class: 'btn small secondary', type: 'button', onclick: async () => {
+        if (!confirmDel('Disconnect? Every app using this key stops adding trips to My Schedule. Trips already on your schedule stay.')) return;
+        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: { key: '', createdAt: 0 } }); } catch (e) { toast('Could not disconnect'); return; }
+        conn = { key: '' };
+        toast('Disconnected');
+        draw();
+      } }, '✕ Disconnect')));
+  };
+  draw();
+  DB.getItem('_connect', '_connect')
+    .then(it => { conn = (it && it.data) || { key: '' }; draw(); })
+    .catch(() => { conn = { key: '' }; draw(); });
+  return wrap;
+}
+
 /* Telegram setup block for Settings: token, find-chat-id, test */
 function telegramSection(form) {
   const chatInput = h('input', { value: form.telegramChatId, placeholder: 'e.g. 123456789', oninput: e => form.telegramChatId = e.target.value, autocapitalize: 'none' });
@@ -6193,7 +6258,8 @@ async function settingsScreen() {
     h('div', { class: 'section-title' }, 'Premier League'),
     h('div', { class: 'hint', style: { margin: '2px 2px 8px' } }, 'Get live goal & full-time score updates pushed to your Telegram during matches.'),
     h('div', { class: 'field' }, wcToggle),
-    telegramSection(form));
+    telegramSection(form),
+    connectedAppsSection());
 
   const tripsTab = () => h('div', null,
     h('div', { class: 'hint', style: { margin: '2px 2px 12px' } }, 'Choose which trip reminders you want. They apply to every trip and are sent to your Telegram, timed off that trip\'s departure, return flight, and hotel check-in/out.'),
