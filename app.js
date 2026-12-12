@@ -432,7 +432,7 @@ const catSingular = k => { const c = CATS.find(c => c.key === k) || {}; return c
 const CAT_GUIDE = {
   quick: { what: 'Freeform notes with rich text and a sketch pad — for quick jots, lists or a doodle.', unique: 'The only category with a built-in drawing pad — you can sketch, not just type.', reminders: null },
   todo: { what: 'Checklists where each item can carry its own due date; tick things off as you go.', unique: 'Every item can have its own due date and reminder — not one deadline for the whole list.', reminders: 'You set one time per list ("Remind me at"). On each item\'s due date, a nudge is sent to your Telegram at that time.' },
-  mysched: { what: 'All your events, appointments and recurring activities in one place. Each card is one-time or recurring (daily, weekly, monthly or yearly), with a date/time, location and map link. One-time cards move to the Past tab the day after.', unique: 'One category for everything scheduled — a dentist visit, a birthday every year, piano class every Tuesday — with reminders that repeat automatically for recurring cards.', reminders: 'Up to two Telegram reminders before it starts (per occurrence for recurring cards), plus an optional before-it-ends reminder for pick-ups. Location-aware: includes distance and drive time. Tap 🔕 on a card to silence it.' },
+  mysched: { what: 'All your events, appointments and recurring activities in one place. Each card is one-time or recurring (daily, weekly, monthly or yearly), with a date/time, location and map link. One-time cards move to the Past tab the day after.', unique: 'One category for everything scheduled — a dentist visit, a birthday every year, piano class every Tuesday — with reminders that repeat automatically for recurring cards.', reminders: 'Up to two Telegram reminders before it starts (per occurrence for recurring cards), plus an optional before-it-ends reminder for pick-ups. Location-aware: includes distance and drive time. Tap 🔕 to cancel one: it leaves Upcoming and waits under the Cancelled tab until you tap 🔔 to put it back.' },
   events: { what: 'One-off events with a date, time and location (with a map link). An event moves to the Past tab the day after it happens.', unique: 'Reminders are location-aware — they tell you how far away you are and the drive time so you leave on time.', reminders: 'Up to two Telegram reminders before it starts. If you added a location, the reminder also tells you how far away you are and the drive time. In the list, tap "I\'m here" once you arrive to stop them.' },
   appointments: { what: 'Same as Events, worded for appointments — date, time, location and map link, with a Past tab.', unique: 'Re-book in seconds: duplicate a past appointment to make the same one again.', reminders: 'Up to two Telegram reminders before it starts, including distance and drive time when a location is set. Tap "I\'m here" in the list to stop them once you arrive.' },
   reminder: { what: 'Standalone recurring reminders. Choose Once, Weekly, Every 2 weeks or Monthly, and how often it should repeat once it goes off.', unique: 'It nags — keeps pinging every couple of hours until you actually turn it off, so nothing slips.', reminders: 'This is the whole point of the category: it fires to Telegram on the due date/time and keeps nudging (e.g. every 2 or 4 hours) until you tap "Turn off". A card only shows under the Due tab while it\'s actually going off.' },
@@ -3313,7 +3313,7 @@ function homeCount(cat, items) {
   const d = it => it.data || {};
   switch (cat) {
     case 'todo': return plural(items.filter(it => (d(it).items || []).some(t => !t.checked)).length, 'list');
-    case 'mysched': return plural(items.filter(it => !myschedIsArchived(it)).length, 'upcoming schedule');
+    case 'mysched': return plural(items.filter(it => !myschedIsArchived(it) && !d(it).done).length, 'upcoming schedule');
     case 'events': return plural(items.filter(it => !eventIsArchived(it)).length, 'upcoming event');
     case 'appointments': return plural(items.filter(it => !eventIsArchived(it)).length, 'upcoming appointment');
     case 'reminder': return plural(items.filter(it => (it.data || {}).active !== false).length, 'active reminder');
@@ -3366,6 +3366,11 @@ async function homeScreen() {
   function buildTiles(hiddenArr) {
     drawnHidden = (hiddenArr || []).slice().sort().join(',');
     grid.innerHTML = '';
+    // Calendar isn't a notebook — it reads across them, so it sits on top and can't be hidden
+    grid.appendChild(h('div', { class: 'cat-card cal-card', onclick: () => navigate('#/calendar') },
+      h('div', { class: 'emoji' }, '📆'),
+      h('div', null, h('div', { class: 'name' }, 'Calendar'),
+        h('div', { class: 'count' }, 'Your schedule, to-do ETAs & reminders by date'))));
     for (const c of CATS.filter(x => !x.hidden && !(hiddenArr || []).includes(x.key))) {
       const card = h('div', { class: 'cat-card', onclick: () => navigate('#/cat/' + c.key) },
         h('div', { class: 'emoji' }, c.emoji),
@@ -3386,6 +3391,207 @@ async function homeScreen() {
     LS.set(hiddenKey, hs);
     if (hs.slice().sort().join(',') !== drawnHidden) buildTiles(hs);
   }).catch(() => {});
+}
+
+/* ============================================================
+   CALENDAR — one month view that lays out everything with a date:
+   My Schedule cards (one-time, multi-day and every recurrence),
+   to-do items on their ETA, and Reminder occurrences.
+   Read-only: tapping an entry opens the card it came from.
+   ============================================================ */
+const CAL_KIND = {
+  sched:  { emoji: '📅', label: 'Schedule' },
+  todo:   { emoji: '✅', label: 'To-do ETA' },
+  remind: { emoji: '⏰', label: 'Reminder' }
+};
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
+                'July', 'August', 'September', 'October', 'November', 'December'];
+const MON_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/* does this My Schedule card land on this local date? */
+function calSchedOn(c, dateStr, dt) {
+  if (c.d.schedType === 'recur') {
+    if (!myschedOccursOn(c.d, dt)) return false;
+    return !(c.endsOn && dateStr > c.endsOn);        // series already finished
+  }
+  if (!c.startOn) return false;
+  return dateStr >= c.startOn && dateStr <= (c.d.endDate || c.startOn); // a trip covers the whole stay
+}
+/* does this Reminder fire on this local date? */
+function calRemindOn(d, dateStr, dt) {
+  const sched = remSched(d);
+  if (sched === 'once') return String(d.when || '').slice(0, 10) === dateStr;
+  if (sched === 'weekly') {
+    const wd = d.weekday != null ? Number(d.weekday) : (d.startDate ? new Date(d.startDate + 'T00:00').getDay() : NaN);
+    return !isNaN(wd) && dt.getDay() === wd;
+  }
+  if (sched === 'fortnightly') {
+    if (!d.startDate) return false;
+    const a = new Date(d.startDate + 'T00:00');
+    if (dt < a) return false;
+    return Math.round((dt - a) / 86400000) % 14 === 0;
+  }
+  const md = d.monthDay != null ? parseInt(d.monthDay, 10) : (d.startDate ? new Date(d.startDate + 'T00:00').getDate() : NaN);
+  if (isNaN(md)) return false;
+  const dim = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate(); // short months clamp to the last day
+  return dt.getDate() === Math.min(md, dim);
+}
+/* one-off prep so the month grid doesn't re-derive the same series 42 times */
+function calPrep(store) {
+  return {
+    sched: (store.sched || []).map(it => {
+      const d = normMySched(it.data || {});
+      return { it, d, startOn: d.startDate || String(d.when || '').slice(0, 10),
+               endsOn: d.schedType === 'recur' ? myschedEndedOn(d) : null };
+    }),
+    todo: store.todo || [],
+    remind: store.remind || []
+  };
+}
+/* everything happening on one date, earliest first (untimed entries lead) */
+function calEntries(P, dateStr) {
+  const [y, m, dd] = dateStr.split('-').map(Number);
+  const dt = new Date(y, m - 1, dd);
+  const out = [];
+  for (const c of P.sched) {
+    let on = false;
+    try { on = calSchedOn(c, dateStr, dt); } catch (e) {}
+    if (!on) continue;
+    const d = c.d, trip = d.cardType === 'trip';
+    const spans = d.schedType !== 'recur' && d.endDate && d.endDate !== c.startOn;
+    let hm = d.time || '', when;
+    if (spans) {
+      if (dateStr === c.startOn) when = (trip ? 'Check-in' : 'Starts') + (d.time ? ' ' + fmtHM(d.time) : '');
+      else if (dateStr === d.endDate) { hm = d.end || ''; when = (trip ? 'Check-out' : 'Ends') + (d.end ? ' ' + fmtHM(d.end) : ''); }
+      else { hm = ''; when = 'All day'; }
+    } else {
+      when = d.time ? fmtHM(d.time) + (d.end ? '–' + fmtHM(d.end) : '') : 'All day';
+    }
+    out.push({ kind: 'sched', hm, when,
+      title: d.title || (trip ? 'Trip' : 'Schedule'),
+      sub: [d.schedType === 'recur' ? '🔁 ' + myschedFreqLabel(d) : null, d.location].filter(Boolean).join(' · '),
+      off: !!d.done, link: '#/view/mysched/' + c.it.id });
+  }
+  for (const it of P.todo) {
+    const d = it.data || {};
+    for (const t of (d.items || [])) {
+      if (t.eta !== dateStr) continue;
+      const hm = d.remindTime || '';
+      out.push({ kind: 'todo', hm, when: hm ? fmtHM(hm) : 'ETA',
+        title: t.name || 'To-do',
+        sub: 'ETA · ' + (d.title || 'To-Do List') + (hm ? ' · reminds ' + fmtHM(hm) : ' · no reminder time set'),
+        off: !!t.checked, link: '#/edit/todo/' + it.id });
+    }
+  }
+  for (const it of P.remind) {
+    const d = it.data || {};
+    if (d.active === false) continue;                 // turned off — nothing will fire
+    let on = false;
+    try { on = calRemindOn(d, dateStr, dt); } catch (e) {}
+    if (!on) continue;
+    const hm = remSched(d) === 'once' ? String(d.when || '').slice(11, 16) : (d.time || '');
+    out.push({ kind: 'remind', hm, when: hm ? fmtHM(hm) : 'Any time',
+      title: d.title || 'Reminder', sub: remSummary(d), off: false, link: '#/view/reminder/' + it.id });
+  }
+  out.sort((a, b) => (a.hm || '').localeCompare(b.hm || '') || a.title.localeCompare(b.title));
+  return out;
+}
+
+async function calendarScreen(sub) {
+  const bar = appbar('Calendar', 'Schedule · To-do ETAs · Reminders', { back: () => goBack() });
+  const host = h('div', null, h('div', { class: 'spinner' }));
+  mount(screen(bar, host));
+  const store = { sched: [], todo: [], remind: [] };
+  const got = await Promise.all([
+    DB.listItems('mysched').catch(() => []),
+    DB.listItems('todo').catch(() => []),
+    DB.listItems('reminder').catch(() => [])
+  ]);
+  store.sched = got[0]; store.todo = got[1]; store.remind = got[2];
+  const P = calPrep(store);
+  const cache = new Map();                            // date → entries, built once per visit
+  const entriesFor = ds => { if (!cache.has(ds)) cache.set(ds, calEntries(P, ds)); return cache.get(ds); };
+
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const todayStr = localDateStr(today);
+  let sel = /^\d{4}-\d{2}-\d{2}$/.test(sub || '') ? sub : todayStr;
+  let cy = Number(sel.slice(0, 4)), cm = Number(sel.slice(5, 7)) - 1;
+
+  const headEl = h('div', { class: 'cal-head' });
+  const gridEl = h('div', { class: 'cal-grid' });
+  const legend = h('div', { class: 'cal-legend' },
+    ...Object.keys(CAL_KIND).map(k => h('span', { class: 'lg' }, h('span', { class: 'dot k-' + k }), CAL_KIND[k].label)));
+  const dayEl = h('div');
+  host.innerHTML = '';
+  host.appendChild(h('div', { class: 'cal-wrap' }, headEl, gridEl, legend));
+  host.appendChild(dayEl);
+
+  const shiftMonth = n => { const t = new Date(cy, cm + n, 1); cy = t.getFullYear(); cm = t.getMonth(); drawMonth(); };
+
+  function drawMonth() {
+    headEl.innerHTML = '';
+    headEl.appendChild(h('button', { class: 'iconbtn small', type: 'button', title: 'Previous month', onclick: () => shiftMonth(-1) }, '‹'));
+    headEl.appendChild(h('div', { class: 'cal-title' }, MONTHS[cm] + ' ' + cy));
+    headEl.appendChild(h('button', { class: 'iconbtn small', type: 'button', title: 'Next month', onclick: () => shiftMonth(1) }, '›'));
+    headEl.appendChild(h('button', { class: 'btn small secondary cal-today', type: 'button',
+      onclick: () => { pick(todayStr); cy = today.getFullYear(); cm = today.getMonth(); drawMonth(); } }, 'Today'));
+
+    gridEl.innerHTML = '';
+    for (const w of DOW_ORDER) gridEl.appendChild(h('div', { class: 'cal-dow' }, DOW_SHORT[w]));
+    const lead = (new Date(cy, cm, 1).getDay() + 6) % 7;   // Monday-first grid
+    for (let i = 0; i < 42; i++) {
+      const dt = new Date(cy, cm, 1 - lead + i);
+      const ds = localDateStr(dt);
+      const kinds = [...new Set(entriesFor(ds).map(e => e.kind))];
+      const cls = ['cal-cell'];
+      if (dt.getMonth() !== cm) cls.push('out');
+      if (ds === todayStr) cls.push('today');
+      if (ds === sel) cls.push('sel');
+      gridEl.appendChild(h('div', { class: cls.join(' '), onclick: () => {
+        pick(ds);
+        if (dt.getMonth() !== cm) { cy = dt.getFullYear(); cm = dt.getMonth(); }
+        drawMonth();
+      } },
+        h('div', { class: 'n' }, dt.getDate()),
+        h('div', { class: 'cal-dots' }, ...kinds.slice(0, 3).map(k => h('span', { class: 'dot k-' + k })))));
+    }
+  }
+  function pick(ds) {
+    sel = ds;
+    try { history.replaceState(null, '', ds === todayStr ? '#/calendar' : '#/calendar/' + ds); } catch (e) {}
+    drawDay();
+  }
+  function drawDay() {
+    dayEl.innerHTML = '';
+    const dt = new Date(Number(sel.slice(0, 4)), Number(sel.slice(5, 7)) - 1, Number(sel.slice(8, 10)));
+    const list = entriesFor(sel);
+    dayEl.appendChild(h('div', { class: 'cal-day-head' },
+      h('h3', null, DOW[dt.getDay()] + ', ' + dt.getDate() + ' ' + MON_SHORT[dt.getMonth()] + ' ' + dt.getFullYear()),
+      sel === todayStr ? h('span', { class: 'cal-count' }, 'Today') : null,
+      h('button', { class: 'iconbtn small', type: 'button', title: 'Add a schedule on this day', onclick: () => {
+        _prefill = { cat: 'mysched', data: { cardType: 'event', schedType: 'once', startDate: sel, time: '09:00' },
+          note: '📆 New schedule on ' + fmtDate(sel) + ' — fill in the details, then Save. Nothing is saved until you do.' };
+        navigate('#/edit/mysched');
+      } }, '+')));
+    if (!list.length) {
+      dayEl.appendChild(h('div', { class: 'cal-empty' }, 'Nothing on this day.'));
+      return;
+    }
+    const wrap = h('div', { class: 'list' });
+    for (const e of list) {
+      wrap.appendChild(h('div', { class: 'row cal-row' + (e.off ? ' cancelled-row' : ''), onclick: () => navigate(e.link) },
+        h('div', { class: 'cal-when' },
+          h('div', { class: 'cal-t' }, e.when),
+          h('div', { class: 'cal-k' }, CAL_KIND[e.kind].emoji)),
+        h('div', { class: 'main' },
+          h('div', { class: 'title' }, e.title),
+          e.sub ? h('div', { class: 'meta' }, e.sub) : null),
+        h('div', { class: 'chev' }, '›')));
+    }
+    dayEl.appendChild(wrap);
+  }
+  drawMonth();
+  drawDay();
 }
 
 /* ----- CATEGORY LIST ----- */
@@ -3900,43 +4106,61 @@ async function renderMySchedScreen(listEl, items, sub) {
     const t = new Date(d.when || '').getTime(); return isNaN(t) ? Infinity : t;
   };
   items.sort((a, b) => nextMs(a) - nextMs(b));
-  let tab = (sub === 'schedule' || sub === 'past') ? sub : 'upcoming';
+  let tab = (sub === 'schedule' || sub === 'past' || sub === 'cancelled') ? sub : 'upcoming';
   const tabsEl = h('div', { class: 'tabs' });
+  const note = h('div');
   const body = h('div', { class: 'list' });
-  listEl.appendChild(tabsEl); listEl.appendChild(body);
+  listEl.appendChild(tabsEl); listEl.appendChild(note); listEl.appendChild(body);
   const posP = currentPosition(); // for distance on upcoming rows
-  const lists = () => ({
-    upcoming: items.filter(it => !myschedIsArchived(it)),          // everything coming up (one-time + recurring)
-    schedule: items.filter(it => (it.data || {}).schedType === 'recur'), // manage the recurring set-up
-    past: items.filter(myschedIsArchived)
-  });
+  /* Cancelling a card (🔕) keeps every detail but steps it out of the way: it leaves Upcoming and
+     Schedule and waits under Cancelled until you tap 🔔 to put it back. */
+  const off = it => !!(it.data && it.data.done);
+  const lists = () => {
+    const live = items.filter(it => !myschedIsArchived(it));
+    return {
+      upcoming: live.filter(it => !off(it)),                       // only what is actually still on
+      schedule: items.filter(it => (it.data || {}).schedType === 'recur' && !off(it)), // manage the recurring set-up
+      cancelled: live.filter(off),
+      past: items.filter(myschedIsArchived)
+    };
+  };
   function render() {
     const L = lists();
+    if (tab === 'cancelled' && !L.cancelled.length) { // the last one was put back
+      tab = 'upcoming';
+      try { history.replaceState(null, '', '#/cat/mysched'); } catch (e) {}
+    }
+    const defs = [['upcoming', 'Upcoming (' + L.upcoming.length + ')'], ['schedule', 'Schedule (' + L.schedule.length + ')']];
+    if (L.cancelled.length) defs.push(['cancelled', 'Cancelled (' + L.cancelled.length + ')']); // shown only when something is in it
+    defs.push(['past', 'Past (' + L.past.length + ')']);
     tabsEl.innerHTML = '';
-    [['upcoming', 'Upcoming (' + L.upcoming.length + ')'], ['schedule', 'Schedule (' + L.schedule.length + ')'], ['past', 'Past (' + L.past.length + ')']].forEach(([k, label]) =>
+    defs.forEach(([k, label]) =>
       tabsEl.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => {
         tab = k;
         try { history.replaceState(null, '', k === 'upcoming' ? '#/cat/mysched' : '#/cat/mysched/' + k); } catch (e) {}
         render();
       } }, label)));
+    note.innerHTML = '';
+    if (tab === 'cancelled') note.appendChild(h('div', { class: 'buy-note' }, 'Reminders are off for these. Tap 🔔 to put one back on Upcoming.'));
     body.innerHTML = '';
     const list = L[tab];
     if (!list.length) {
       body.appendChild(emptyState('mysched', tab === 'upcoming' ? 'Nothing coming up. Tap + to add one.'
-        : tab === 'schedule' ? 'No recurring schedules yet. Tap + and pick "Recurring".' : 'Nothing in past yet.'));
+        : tab === 'schedule' ? 'No recurring schedules yet. Tap + and pick "Recurring".'
+        : tab === 'cancelled' ? 'Nothing cancelled.' : 'Nothing in past yet.'));
       return;
     }
     for (const it of list) {
       const btns = [];
       if (tab !== 'past') {
-        const done = it.data && it.data.done;
-        btns.push(h('button', { class: 'iconbtn small', type: 'button', title: done ? 'Turn reminders on' : 'Turn reminders off', onclick: async (e) => {
+        const isOff = off(it);
+        btns.push(h('button', { class: 'iconbtn small', type: 'button', title: isOff ? 'Put back on Upcoming' : 'Cancel this one (reminders off)', onclick: async (e) => {
           e.stopPropagation();
           it.data.done = !it.data.done;
           try { await DB.saveItem(it); } catch (x) {}
-          toast(it.data.done ? 'Reminders turned off' : 'Reminders back on');
+          toast(it.data.done ? 'Cancelled — moved to the Cancelled tab' : 'Back on Upcoming — reminders on');
           render();
-        } }, done ? '🔔' : '🔕'));
+        } }, isOff ? '🔔' : '🔕'));
       }
       const action = btns.length ? h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' } }, ...btns) : null;
       try { // one bad card must not blank the rest of the list
@@ -5374,7 +5598,7 @@ async function editScreen(cat, id) {
     home: async () => { if (isQuick) await saveNow(); navigate('#/'); }
   });
   const copyNote = copy ? h('div', { class: 'copy-note' },
-    '⧉ Copy of “' + copy.from + '” — change the date or anything else, then Save. Nothing is saved until you do.') : null;
+    copy.note || ('⧉ Copy of “' + copy.from + '” — change the date or anything else, then Save. Nothing is saved until you do.')) : null;
   mount(screen(bar, h('div', null, copyNote, formHost, controls)));
 }
 
@@ -5877,6 +6101,7 @@ function routeChanged() {
   }
   if (parts[0] === 'import') return void importScreen(parts[1]);
   if (parts[0] === 'settings') return void settingsScreen();
+  if (parts[0] === 'calendar') return void calendarScreen(parts[1]);
   if (parts[0] === 'cat') return void listScreen(parts[1], parts[2]);
   if (parts[0] === 'edit') return void editScreen(parts[1], parts[2]);
   if (parts[0] === 'view') return void viewScreen(parts[1], parts[2]);
