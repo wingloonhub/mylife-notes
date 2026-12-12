@@ -3589,6 +3589,21 @@ function calPrep(store) {
     remind: store.remind || []
   };
 }
+/* Has this entry been and gone? A whole day that has passed counts, and on
+   today, an entry counts once its finishing time is behind us — its end if it
+   has one, otherwise its start. Something with no time at all ("All day")
+   only counts once the day itself is over. */
+function calPast(e, dateStr, nowMs) {
+  const dayStart = new Date(dateStr + 'T00:00').getTime();
+  if (isNaN(dayStart)) return false;
+  if (dayStart + 86400000 <= nowMs) return true;   // the day is wholly behind us
+  if (dayStart > nowMs) return false;              // still to come
+  const t = e.endHm || e.hm;                       // today: go by the clock
+  if (!/^\d{2}:\d{2}$/.test(t || '')) return false;
+  const at = new Date(dateStr + 'T00:00');
+  at.setHours(Number(t.slice(0, 2)), Number(t.slice(3, 5)), 0, 0);
+  return at.getTime() <= nowMs;
+}
 /* everything happening on one date, earliest first (untimed entries lead) */
 function calEntries(P, dateStr) {
   const [y, m, dd] = dateStr.split('-').map(Number);
@@ -3609,7 +3624,7 @@ function calEntries(P, dateStr) {
     } else {
       when = d.time ? fmtHM(d.time) + (d.end ? '–' + fmtHM(d.end) : '') : 'All day';
     }
-    out.push({ kind: 'sched', hm, when,
+    out.push({ kind: 'sched', hm, when, endHm: spans ? '' : (d.end || ''),
       title: d.title || (trip ? 'Trip' : 'Schedule'),
       sub: [d.schedType === 'recur' ? '🔁 ' + myschedFreqLabel(d) : null, d.location].filter(Boolean).join(' · '),
       off: !!d.done, link: '#/view/mysched/' + c.it.id });
@@ -3721,7 +3736,8 @@ async function calendarScreen(sub) {
     }
     const wrap = h('div', { class: 'list' });
     for (const e of list) {
-      wrap.appendChild(h('div', { class: 'row cal-row' + (e.off ? ' cancelled-row' : ''), onclick: () => navigate(e.link) },
+      const gone = !e.off && calPast(e, sel, Date.now());
+      wrap.appendChild(h('div', { class: 'row cal-row' + (e.off ? ' cancelled-row' : (gone ? ' past-row' : '')), onclick: () => navigate(e.link) },
         h('div', { class: 'cal-when' },
           h('div', { class: 'cal-t' }, e.when),
           h('div', { class: 'cal-k' }, CAL_KIND[e.kind].emoji)),
