@@ -393,6 +393,7 @@ function remMessage(d, first) {
    weekdays[] multi-select for weekly, anchor = startDate (drives monthly day / yearly date and
    interval counting), repeatMode forever|until|count. Mirrors the client implementation. */
 // ---- Expenses: the few sums the money reminders need ----
+const EXP_NAG = { '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000 };
 function expMoney(v) { const n = parseFloat(v); return isNaN(n) ? 0 : n; }
 function expFmt(n) { return 'RM ' + expMoney(n).toLocaleString('en-MY', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
 // what is LEFT on an IOU after its part payments — the same sum the app shows
@@ -792,67 +793,87 @@ async function processUser(u, apiKey, project, offMin, now, debug, tgtest, wcMat
   // ---- Expenses: money reminders ----
   // Kept apart from the Reminder category on purpose, and sent to their own chat
   // when one is set, so a bill going out never lands in among the rest.
+  // The heads-up on the lead day always goes once. A repeat setting adds nagging
+  // ON THE DAY ITSELF, from the chosen time until the end of it, or until the
+  // card's "Turn off" is tapped — so it never runs for days, and never at 3am.
   if (token && moneyChat) for (const it of items.filter(i => i.cat === 'expenses')) {
     const d = it.data || {};
     if (!d.remind) continue;
     const lead = Math.max(0, parseInt(d.remindLead, 10) || 0);
     const at = /^\d{2}:\d{2}$/.test(d.remindTime || '') ? d.remindTime : '09:00';
-    if (nowHM < at) continue;                       // not yet the chosen time today
     const amt = expMoney(d.amount);
+    const iou = d.kind === 'iou';
+    const left = iou ? expOutstanding(d) : amt;
 
-    if (d.kind === 'iou') {
-      if (d.settled || !/^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) continue;
-      const left = expOutstanding(d);
-      if (left <= 0) continue;
-      const owed = d.dir === 'owed';
-      const who = (d.person || 'someone').trim() || 'someone';
-      const days = daysBetween(todayStr, d.due);     // + = still to come, - = overdue
-      // At most one heads-up and one on-the-day message per due date, plus a
-      // weekly nudge once it is late. Each is stamped with the date it is FOR,
-      // not with today, so a cron run missed or repeated changes nothing.
-      const who2 = owed ? `${who} owes you` : `You owe ${who}`;
-      const late2 = owed ? `${who} still owes you` : `You still owe ${who}`;
-      const tail = () => {
-        let m = d.what ? `\n${d.what}` : '';
+    // what this card is counting down to
+    let target = '';
+    if (iou) {
+      if (!d.settled && left > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) target = d.due;
+    } else if (!d.stopped) {
+      const day = parseInt(d.day, 10);
+      target = (day >= 1 && day <= 31) ? chargeDateOnOrAfter(todayStr, day) : '';
+    }
+    const days = target ? daysBetween(todayStr, target) : NaN;
+    const interval = EXP_NAG[d.remindFreq] || 0;
+
+    // the words, shared by both modes
+    const who = iou ? ((d.person || 'someone').trim() || 'someone') : '';
+    const owed = iou && d.dir === 'owed';
+    const dueLine = n => (n === 0 ? 'today' : (n === 1 ? 'tomorrow' : 'in ' + n + ' days'));
+    const tail = () => {
+      let m = '';
+      if (iou) {
+        if (d.what) m += `\n${d.what}`;
         if (left !== amt) m += `\n${expFmt(amt - left)} of ${expFmt(amt)} already paid.`;
-        return m;
-      };
-      let msg = null, stamp = null, mark = d.due;
-      if (days > 0 && days <= lead && d._notifiedLead !== d.due) {
-        const when = days === 1 ? 'tomorrow' : 'in ' + days + ' days';
-        msg = `💸 ${who2} ${expFmt(left)} — due ${when} (${fmtDateOnly(d.due)}).${tail()}`;
-        stamp = '_notifiedLead';
-      } else if (days === 0 && d._notifiedDue !== d.due) {
-        msg = `💸 ${who2} ${expFmt(left)} — due today (${fmtDateOnly(d.due)}).${tail()}`;
-        stamp = '_notifiedDue';
-      } else if (days <= -7 && d.remindNag !== false
-                 && (!d._notifiedLate || daysBetween(d._notifiedLate, todayStr) >= 7)) {
-        msg = `💸 ${late2} ${expFmt(left)} — ${-days} days past ${fmtDateOnly(d.due)}.`;
-        if (d.what) msg += `\n${d.what}`;
-        stamp = '_notifiedLate'; mark = todayStr;
-      }
-      if (!msg) continue;
-      try { await tg(token, moneyChat, msg); sent++; } catch (e) { continue; }
-      d[stamp] = mark;
+      } else if (d.expCat) m += `\n${d.expCat}`;
+      return m;
+    };
+    const dueMsg = n => iou
+      ? `💸 ${owed ? who + ' owes you' : 'You owe ' + who} ${expFmt(left)} — due ${dueLine(n)} (${fmtDateOnly(target)}).${tail()}`
+      : `💸 ${d.title || 'A monthly cost'} — ${expFmt(amt)} goes out ${dueLine(n)} (${fmtDateOnly(target)}).${tail()}`;
+
+    // ---- on the day, repeating until turned off ----
+    if (interval && days === 0) {
+      if (d._ackKey === target) continue;          // turned off for this one
+      if (nowHM < at) continue;                    // not yet the chosen time
+      if (d._lastNagKey === target && now - (d._lastNag || 0) < interval) continue;
+      try { await tg(token, moneyChat, dueMsg(0)); sent++; } catch (e) { continue; }
+      d._lastNagKey = target; d._lastNag = now;
       await patchData(project, uid, idToken, it.id, d);
       continue;
     }
 
-    // monthly cost: one message a month, counting down to the day it is charged
-    if (d.stopped) continue;
-    const day = parseInt(d.day, 10);
-    if (!(day >= 1 && day <= 31)) continue;
-    const chargeStr = chargeDateOnOrAfter(todayStr, day);
-    if (!chargeStr) continue;
-    const days = daysBetween(todayStr, chargeStr);
-    if (days < 0 || days > lead) continue;
-    const period = chargeStr.slice(0, 7);            // one per calendar month, whatever the lead
-    if (d._notifiedCharge === period) continue;
-    const when = days === 0 ? 'today' : (days === 1 ? 'tomorrow' : 'in ' + days + ' days');
-    let msg = `💸 ${d.title || 'A monthly cost'} — ${expFmt(amt)} goes out ${when} (${fmtDateOnly(chargeStr)}).`;
-    if (d.expCat) msg += `\n${d.expCat}`;
+    if (nowHM < at) continue;                      // not yet the chosen time today
+
+    // ---- the single heads-up (and, for money owed, one on the day) ----
+    if (!iou) {
+      if (!target || days < 0 || days > lead) continue;
+      const period = target.slice(0, 7);           // one per calendar month, whatever the lead
+      if (d._notifiedCharge === period) continue;
+      try { await tg(token, moneyChat, dueMsg(days)); sent++; } catch (e) { continue; }
+      d._notifiedCharge = period;
+      await patchData(project, uid, idToken, it.id, d);
+      continue;
+    }
+
+    if (!target) continue;
+    const dd = days;
+    // Each is stamped with the date it is FOR, not with today, so a cron run
+    // missed or repeated changes nothing.
+    let msg = null, stamp = null, mark = d.due;
+    if (dd > 0 && dd <= lead && d._notifiedLead !== d.due) {
+      msg = dueMsg(dd); stamp = '_notifiedLead';
+    } else if (dd === 0 && d._notifiedDue !== d.due) {
+      msg = dueMsg(0); stamp = '_notifiedDue';
+    } else if (dd <= -7 && d.remindNag !== false
+               && (!d._notifiedLate || daysBetween(d._notifiedLate, todayStr) >= 7)) {
+      msg = `💸 ${owed ? who + ' still owes you' : 'You still owe ' + who} ${expFmt(left)} — ${-dd} days past ${fmtDateOnly(d.due)}.`;
+      if (d.what) msg += `\n${d.what}`;
+      stamp = '_notifiedLate'; mark = todayStr;
+    }
+    if (!msg) continue;
     try { await tg(token, moneyChat, msg); sent++; } catch (e) { continue; }
-    d._notifiedCharge = period;
+    d[stamp] = mark;
     await patchData(project, uid, idToken, it.id, d);
   }
 

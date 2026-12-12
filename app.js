@@ -2397,6 +2397,8 @@ async function renderDetail(cat, item) {
           kv('Status', data.stopped ? '⏸ Paused — left out of the total' : 'Being paid'),
           kv('Reminder', expRemindLabel(data)),
           kv('Notes', data.notes)));
+        const off = expTurnOff(item, () => renderDetail(cat, item));
+        if (off) a(off);
       }
       break;
     }
@@ -2530,14 +2532,16 @@ function summary(cat, data, opts = {}) {
       if (data.kind === 'iou') {
         const owed = data.dir === 'owed';
         const total = parseFloat(data.amount) || 0, left = expLeft(data), paid = total - left;
-        return { title: (data.remind ? '🔔 ' : '') + (data.person || 'Someone'),
-          meta: [(owed ? 'owes you ' : 'you owe ') + fmtMYR(left),
+        return { title: (expNagging(data, Date.now()) ? '🔔 ' : '') + (data.person || 'Someone'),
+          meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(data.remindFreq) : '',
+                 (owed ? 'owes you ' : 'you owe ') + fmtMYR(left),
                  (paid > 0 && left > 0) ? ('paid ' + fmtMYR(paid) + ' of ' + fmtMYR(total)) : '',
                  data.what, data.due && ('by ' + fmtDate(data.due)),
                  data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
       }
-      return { title: (data.remind ? '🔔 ' : '') + (data.title || 'Expense'),
-        meta: [fmtMYR(data.amount) + ' a month', opts.hideCat ? '' : data.expCat, data.day ? ('day ' + data.day) : '',
+      return { title: (expNagging(data, Date.now()) ? '🔔 ' : '') + (data.title || 'Expense'),
+        meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(data.remindFreq) : '',
+               fmtMYR(data.amount) + ' a month', opts.hideCat ? '' : data.expCat, data.day ? ('day ' + data.day) : '',
                data.stopped ? '⏸ paused' : ''].filter(Boolean).join(' · ') };
     }
     case 'events': return { title: data.title || 'Event', meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
@@ -3808,6 +3812,76 @@ function expCatField(data) {
   return wrap;
 }
 
+/* ---- A money reminder nags like a Reminder card does ----
+   One message is easy to swipe away and forget, so an expense reminder can keep
+   going at an interval until you turn it off, exactly as the Reminder category
+   does. The stretch it nags over runs from the lead day up to the end of the day
+   it is actually due, and turning it off is remembered against that one stretch,
+   so next month (or the next debt) starts fresh. */
+const EXP_NAG = { '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000 };
+const expNagTxt = f => ({ '30m': 'every 30 min until off', '1h': 'every hour until off',
+                          '2h': 'every 2 hours until off', '4h': 'every 4 hours until off' }[f] || 'once');
+/* the next time a "charged on day N" falls, counting today; a short month takes
+   its last day, so a bill on the 31st still lands in February */
+function expChargeOnOrAfter(todayStr, day) {
+  const y0 = +todayStr.slice(0, 4), m0 = +todayStr.slice(5, 7) - 1;
+  for (let k = 0; k < 3; k++) {
+    const y = y0 + Math.floor((m0 + k) / 12), m = (m0 + k) % 12;
+    const last = new Date(y, m + 1, 0).getDate();
+    const s = y + '-' + String(m + 1).padStart(2, '0') + '-' + String(Math.min(day, last)).padStart(2, '0');
+    if (s >= todayStr) return s;
+  }
+  return '';
+}
+function expOccur(d, now) {
+  if (!d.remind) return { cur: null, next: null };
+  const lead = Math.max(0, parseInt(d.remindLead, 10) || 0);
+  const at = /^\d{2}:\d{2}$/.test(d.remindTime || '') ? d.remindTime : '09:00';
+  const hh = +at.slice(0, 2), mm = +at.slice(3, 5);
+  let target = '';
+  if (d.kind === 'iou') {
+    if (d.settled || !/^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) return { cur: null, next: null };
+    target = d.due;
+  } else {
+    if (d.stopped) return { cur: null, next: null };
+    const day = parseInt(d.day, 10);
+    if (!(day >= 1 && day <= 31)) return { cur: null, next: null };
+    target = expChargeOnOrAfter(localDateStr(new Date(now)), day);
+  }
+  if (!target) return { cur: null, next: null };
+  const start = new Date(target + 'T00:00'); start.setHours(hh, mm, 0, 0);
+  const end = new Date(target + 'T00:00'); end.setHours(23, 59, 59, 999);
+  const startMs = start.getTime(), endMs = end.getTime();
+  // whichever comes next: the single heads-up, or the day itself
+  const heads = new Date(target + 'T00:00');
+  heads.setDate(heads.getDate() - lead); heads.setHours(hh, mm, 0, 0);
+  const headsMs = heads.getTime();
+  if (now < startMs) return { cur: null, next: now <= headsMs ? headsMs : startMs };
+  if (now > endMs) return { cur: null, next: null };
+  return { cur: { key: target, startMs: startMs, endMs: endMs }, next: null };
+}
+function expNagging(d, now) {
+  if (!d.remind || !EXP_NAG[d.remindFreq]) return false;
+  const o = expOccur(d, now);
+  return !!(o.cur && d._ackKey !== o.cur.key);
+}
+/* the ⏹ Turn off control, shown on a card only while it is actually going off */
+function expTurnOff(item, after) {
+  const d = item.data || {};
+  if (!expNagging(d, Date.now())) return null;
+  return h('div', { class: 'detail-card' },
+    h('div', { class: 'section-title' }, '🔔 Reminding you now'),
+    h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
+      'Going off ' + expNagTxt(d.remindFreq) + '. Turning it off stops this one — it comes back for the next.'),
+    h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
+      const o = expOccur(d, Date.now());
+      if (o.cur) d._ackKey = o.cur.key;
+      try { await DB.saveItem(item); } catch (e) { toast('Could not save that'); return; }
+      toast('Turned off until next time');
+      if (after) after();
+    } }, '⏹ Turn off'));
+}
+
 /* ---- Money reminders ----
    Kept on the money card itself rather than in the Reminder notebook, so the
    two never get mixed up. They go out on Telegram like every other reminder,
@@ -3828,6 +3902,17 @@ function expRemindSection(data) {
     inner.innerHTML = '';
     inner.appendChild(selectField('When', data, 'remindLead', EXP_LEADS));
     inner.appendChild(field('Time of day', data, 'remindTime', { type: 'time' }));
+    if (data.remindFreq == null) data.remindFreq = 'once';
+    inner.appendChild(selectField('How often to remind', data, 'remindFreq',
+      [{ value: 'once', label: 'Just once' },
+       { value: '30m', label: 'Every 30 min until I turn it off' },
+       { value: '1h', label: 'Every 1 hour until I turn it off' },
+       { value: '2h', label: 'Every 2 hours until I turn it off' },
+       { value: '4h', label: 'Every 4 hours until I turn it off' }]));
+    inner.appendChild(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
+      'The heads-up above goes once. Repeating then keeps nudging you on '
+      + (iou ? 'the day it is due' : 'the day it is charged') + ' itself, from that time until the end of the day, '
+      + 'or until you tap “Turn off” on the card. Never overnight, and turning it off only stops that one — it comes back for the next.'));
     if (iou) {
       const nagBtn = h('button', { class: 'btn small ' + (data.remindNag ? '' : 'secondary'), type: 'button' },
         (data.remindNag ? '✓ ' : '') + 'Keep nudging me weekly if it goes past the date');
@@ -3880,13 +3965,14 @@ function expRemindLabel(d) {
   if (!d.remind) return '';
   const n = Math.max(0, parseInt(d.remindLead, 10) || 0);
   const when = n === 0 ? 'on the day' : (n === 1 ? 'a day before' : (n === 7 ? 'a week before' : n + ' days before'));
-  const at = /^d{2}:d{2}$/.test(d.remindTime || '') ? fmtHM(d.remindTime) : '9:00 AM';
+  const at = /^\d{2}:\d{2}$/.test(d.remindTime || '') ? fmtHM(d.remindTime) : '9:00 AM';
+  const nag = EXP_NAG[d.remindFreq] ? ' · ' + expNagTxt(d.remindFreq) : '';
   if (d.kind === 'iou') {
     if (!d.due) return 'On — but there is no "pay back by" date to count down to';
-    return 'Telegram ' + when + ', at ' + at + (d.remindNag !== false ? ' · then weekly if it goes past' : '');
+    return 'Telegram ' + when + ', at ' + at + nag + (d.remindNag !== false ? ' · then weekly if it goes past' : '');
   }
   if (!d.day) return 'On — but there is no charge day to count down to';
-  return 'Telegram ' + when + ' the ' + ordinal(d.day) + ', at ' + at;
+  return 'Telegram ' + when + ' the ' + ordinal(d.day) + ', at ' + at + nag;
 }
 function ordinal(n) {
   const v = parseInt(n, 10); if (isNaN(v)) return String(n);
@@ -3936,6 +4022,8 @@ function iouView(item) {
       kv('Reminder', expRemindLabel(d)),
       kv('Notes', d.notes));
     host.appendChild(head);
+    const off = expTurnOff(item, draw);
+    if (off) host.appendChild(off);
 
     // ---- record the next payment ----
     const dateIn = h('input', { type: 'date', value: localDateStr(new Date()) });
