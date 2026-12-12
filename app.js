@@ -357,7 +357,7 @@ const DB = {
   /* app settings */
   async getSettings() {
     const it = await this.getItem('_settings', '_settings');
-    return Object.assign({ leadMinutes: 60, notify: false, telegramChatId: '', telegramToken: '', todoLeadDays: 0, scheduleLeadMinutes: 60 }, it ? it.data : {});
+    return Object.assign({ leadMinutes: 60, notify: false, telegramChatId: '', telegramMoneyChatId: '', telegramToken: '', todoLeadDays: 0, scheduleLeadMinutes: 60 }, it ? it.data : {});
   },
   async saveSettings(data) {
     await this.saveItem({ id: '_settings', cat: '_settings', data });
@@ -445,7 +445,7 @@ const CAT_GUIDE = {
   vault: { what: 'A password store — platform, username, password — kept behind your account password, which it asks for every time you open it.', unique: 'The only category locked behind your password on every open, with passwords masked until you reveal them.', reminders: null },
   memberships: { what: 'Keep membership cards and numbers with a photo of the card, and reorder them by priority.', unique: 'Snap the physical card and drag your most-used ones to the top.', reminders: null },
   tax: { what: 'File receipts by year and category with a photo, ready for tax time.', unique: 'Auto-organises receipts by tax year and category, so filing season is just a scroll.', reminders: null },
-  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance — and money owed between you and other people, either way round. The Monthly tab adds itself up (and tells you the year\'s worth); the IOU tab keeps a running "you owe" and "owed to you" until each one is settled.', unique: 'Standing costs and personal debts in one place, each with its own total — so you can see the monthly outgoings and who still owes whom without keeping either in your head.', reminders: null },
+  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance, an allowance you send home — and money owed between you and other people, either way round. Categories are your own: add Entertainment or Pets or Allowance to family and file costs under them. Money owed takes a payment at a time, so a card carries what is LEFT, not what it started at.', unique: 'The Summary tab answers the questions you actually ask — what do I pay every month and for what, and who do I owe what. Costs are totalled by category with a year-at-this-rate figure; money owed is netted off person by person, so someone who owes you on one thing and is owed on another shows up once, for the difference.', reminders: 'A money reminder lives on the card itself, not in Reminders, so bills and debts never get mixed in with the rest. A monthly cost counts down to the day it is charged and messages you once a month; money owed gives you a heads-up before the date, one on the day, then a weekly nudge if it goes past. Settings → Telegram can take a second chat ID just for these, so money has its own thread.' },
   party: { what: 'Plan a party — guests, budget, things to buy and games — and share it live with family by email.', unique: 'Live co-planning — everyone you invite edits the same party in real time.', reminders: null },
   trips: { what: 'Plan local or overseas trips: flights, travellers and their tickets, hotel check-in/out and a packing list. Can be shared live with your group.', unique: 'Keeps each traveller\'s ticket / boarding-pass QR in one place so it\'s ready at the airport.', reminders: 'Switched on in Settings → Trip Reminders and applied to every trip — Telegram alerts timed off departure, the return flight, and hotel check-in/out.' },
   buy: { what: 'One running list of things you need to buy — type the item, tap Add. Tick it off once you\'ve bought it, and add the shop, price or a note by tapping the item.', unique: 'Not groceries: the bigger one-off things you keep meaning to buy. Marks items Urgent or Soon and totals up roughly what the list will cost you.', reminders: null },
@@ -1093,14 +1093,16 @@ function buildEditor(cat, data, amOwner) {
         a(field('Pay back by (optional)', data, 'due', { type: 'date' }));
         a(field('Notes', data, 'notes', { type: 'textarea' }));
         a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } }, 'It stays on the IOU list, counted either way, until you tap ✓ to settle it.'));
+        a(expRemindSection(data));
       } else {
         a(field('What for', data, 'title', { placeholder: 'e.g. Netflix' }));
         a(field('Amount a month (MYR)', data, 'amount', { type: 'number', inputmode: 'decimal', step: '0.01', placeholder: 'e.g. 54.90' }));
         if (data.expCat == null) data.expCat = 'Subscription';
-        a(selectField('Category', data, 'expCat', EXP_CATS.map(c => ({ value: c, label: c }))));
+        a(expCatField(data));
         a(field('Charged on day of the month (optional)', data, 'day', { type: 'number', inputmode: 'numeric',
-          placeholder: 'e.g. 15', hint: '1–31. Only used to put the list in the order you actually pay things.' }));
+          placeholder: 'e.g. 15', hint: '1–31. Puts the list in the order you actually pay things, and is what a reminder counts down to.' }));
         a(field('Notes', data, 'notes', { type: 'textarea' }));
+        a(expRemindSection(data));
       }
       break;
     }
@@ -2392,6 +2394,7 @@ async function renderDetail(cat, item) {
           kv('Category', data.expCat),
           kv('Charged on', data.day ? ('day ' + data.day + ' of the month') : ''),
           kv('Status', data.stopped ? '⏸ Paused — left out of the total' : 'Being paid'),
+          kv('Reminder', expRemindLabel(data)),
           kv('Notes', data.notes)));
       }
       break;
@@ -2526,13 +2529,13 @@ function summary(cat, data) {
       if (data.kind === 'iou') {
         const owed = data.dir === 'owed';
         const total = parseFloat(data.amount) || 0, left = expLeft(data), paid = total - left;
-        return { title: data.person || 'Someone',
+        return { title: (data.remind ? '🔔 ' : '') + (data.person || 'Someone'),
           meta: [(owed ? 'owes you ' : 'you owe ') + fmtMYR(left),
                  (paid > 0 && left > 0) ? ('paid ' + fmtMYR(paid) + ' of ' + fmtMYR(total)) : '',
                  data.what, data.due && ('by ' + fmtDate(data.due)),
                  data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
       }
-      return { title: data.title || 'Expense',
+      return { title: (data.remind ? '🔔 ' : '') + (data.title || 'Expense'),
         meta: [fmtMYR(data.amount) + ' a month', data.expCat, data.day ? ('day ' + data.day) : '',
                data.stopped ? '⏸ paused' : ''].filter(Boolean).join(' · ') };
     }
@@ -3708,8 +3711,125 @@ async function calendarScreen(sub) {
      kind 'monthly'  a standing cost: Netflix, rent, insurance
      kind 'iou'      money owed, either way round, until it is settled
    ============================================================ */
-const EXP_CATS = ['Subscription', 'Utilities', 'Rent / Mortgage', 'Insurance', 'Loan',
+/* ---- Expense categories: yours, not a fixed list ----
+   The defaults are only a starting point. Anything you add is kept in its own
+   _expcats item (not in settings, which is replaced wholesale on every save),
+   and any category already in use is folded back in, so a category can never
+   go missing from under the items filed in it. */
+const EXP_CATS_SEED = ['Subscription', 'Utilities', 'Rent / Mortgage', 'Insurance', 'Loan',
                   'Phone / Internet', 'Transport', 'Childcare / Education', 'Groceries', 'Other'];
+let EXP_CATS = EXP_CATS_SEED.slice();
+let _expCatsLoaded = false;
+async function expCatsLoad(items) {
+  if (!_expCatsLoaded) {
+    try {
+      const it = await DB.getItem('_expcats', '_expcats');
+      const list = it && it.data && it.data.list;
+      if (Array.isArray(list) && list.length) EXP_CATS = list.filter(c => typeof c === 'string' && c.trim()).slice(0, 60);
+    } catch (e) {}
+    _expCatsLoaded = true;
+  }
+  (items || []).forEach(it => {
+    const c = ((it.data || {}).expCat || '').trim();
+    if (c && !EXP_CATS.some(x => x.toLowerCase() === c.toLowerCase())) EXP_CATS.push(c);
+  });
+  return EXP_CATS;
+}
+async function expCatsSave(list) {
+  EXP_CATS = list.slice(0, 60);
+  _expCatsLoaded = true;
+  try { await DB.saveItem({ id: '_expcats', cat: '_expcats', data: { list: EXP_CATS } }); return true; }
+  catch (e) { toast('Could not save the category'); return false; }
+}
+/* Returns the category as stored — the existing one if it is only a case away,
+   so "netflix" and "Netflix" never become two columns in the summary. */
+async function expCatAdd(name) {
+  const n = String(name || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+  if (!n) return null;
+  const hit = EXP_CATS.find(c => c.toLowerCase() === n.toLowerCase());
+  if (hit) return hit;
+  await expCatsSave(EXP_CATS.concat([n]));
+  return n;
+}
+
+/* The category picker, with a way to add one without leaving the card. */
+function expCatField(data) {
+  const wrap = h('div', { class: 'field' });
+  function draw() {
+    wrap.innerHTML = '';
+    const opts = EXP_CATS.slice();
+    if (data.expCat && !opts.includes(data.expCat)) opts.unshift(data.expCat);
+    if (!data.expCat) data.expCat = opts[0] || 'Other';
+    const sel = h('select', { style: { flex: '1', minWidth: '0' }, onchange: e => data.expCat = e.target.value },
+      opts.map(c => h('option', { value: c, selected: data.expCat === c ? 'selected' : null }, c)));
+    const newIn = h('input', { placeholder: 'e.g. Entertainment', maxlength: '40', style: { flex: '1', minWidth: '0' } });
+    const addBtn = h('button', { class: 'btn small', type: 'button', style: { flex: 'none' }, onclick: async () => {
+      const made = await expCatAdd(newIn.value);
+      if (!made) { toast('Give the category a name'); newIn.focus(); return; }
+      data.expCat = made; adding = false; draw(); toast('Category added: ' + made);
+    } }, 'Add');
+    const row = adding
+      ? h('div', { style: { display: 'flex', gap: '6px' } }, newIn, addBtn,
+          h('button', { class: 'btn small secondary', type: 'button', style: { flex: 'none' },
+            onclick: () => { adding = false; draw(); } }, 'Cancel'))
+      : h('div', { style: { display: 'flex', gap: '6px' } }, sel,
+          h('button', { class: 'btn small secondary', type: 'button', style: { flex: 'none' },
+            title: 'Add a new category', onclick: () => { adding = true; draw(); newIn.focus(); } }, '＋ New'));
+    wrap.appendChild(h('label', null, 'Category'));
+    wrap.appendChild(row);
+    if (adding) wrap.appendChild(h('div', { class: 'hint' }, 'Entertainment, Allowance to family, Pets — whatever you actually want totalled up separately.'));
+  }
+  let adding = false;
+  draw();
+  return wrap;
+}
+
+/* ---- Money reminders ----
+   Kept on the money card itself rather than in the Reminder notebook, so the
+   two never get mixed up. They go out on Telegram like every other reminder,
+   to their own chat if one is set in Settings. */
+const EXP_LEADS = [{ value: '0', label: 'On the day' }, { value: '1', label: '1 day before' },
+                   { value: '2', label: '2 days before' }, { value: '3', label: '3 days before' },
+                   { value: '5', label: '5 days before' }, { value: '7', label: 'A week before' }];
+function expRemindSection(data) {
+  const iou = data.kind === 'iou';
+  const box = h('div');
+  if (data.remind == null) data.remind = false;
+  if (data.remindLead == null) data.remindLead = iou ? '3' : '1';
+  if (data.remindTime == null) data.remindTime = '09:00';
+  if (iou && data.remindNag == null) data.remindNag = true;
+
+  const inner = h('div', { style: { display: data.remind ? '' : 'none' } });
+  const rebuild = () => {
+    inner.innerHTML = '';
+    inner.appendChild(selectField('When', data, 'remindLead', EXP_LEADS));
+    inner.appendChild(field('Time of day', data, 'remindTime', { type: 'time' }));
+    if (iou) {
+      const nagBtn = h('button', { class: 'btn small ' + (data.remindNag ? '' : 'secondary'), type: 'button' },
+        (data.remindNag ? '✓ ' : '') + 'Keep nudging me weekly if it goes past the date');
+      nagBtn.onclick = () => { data.remindNag = !data.remindNag; nagBtn.className = 'btn small ' + (data.remindNag ? '' : 'secondary');
+        nagBtn.textContent = (data.remindNag ? '✓ ' : '') + 'Keep nudging me weekly if it goes past the date'; };
+      inner.appendChild(h('div', { class: 'field' }, nagBtn));
+      inner.appendChild(h('div', { class: 'hint' }, 'Needs a "Pay back by" date above — without one there is nothing to count down to.'));
+    } else {
+      inner.appendChild(h('div', { class: 'hint' }, 'Needs a "charged on day of the month" above. You get one message a month, not one a day.'));
+    }
+  };
+  rebuild();
+
+  const lbl = () => (data.remind ? '✓ ' : '') + 'Remind me on Telegram';
+  const btn = h('button', { class: 'btn small ' + (data.remind ? '' : 'secondary'), type: 'button' }, lbl());
+  btn.onclick = () => {
+    data.remind = !data.remind;
+    btn.className = 'btn small ' + (data.remind ? '' : 'secondary');
+    btn.textContent = lbl();
+    inner.style.display = data.remind ? '' : 'none';
+  };
+  box.appendChild(h('div', { class: 'section-title' }, 'Reminder'));
+  box.appendChild(h('div', { class: 'field' }, btn));
+  box.appendChild(inner);
+  return box;
+}
 const expKind = it => ((it.data || {}).kind === 'iou' ? 'iou' : 'monthly');
 const expAmt = it => { const n = parseFloat((it.data || {}).amount); return isNaN(n) ? 0 : n; };
 const expLive = it => !(it.data || {}).stopped;          // a paused cost is not being paid
@@ -3730,6 +3850,24 @@ function expSyncSettled(d) {
   const total = parseFloat(d.amount) || 0;
   if (total > 0 && expPaid(d) >= total) { if (!d.settled) { d.settled = true; d.settledAt = Date.now(); } return; }
   if (d.settled && d.settledBy === 'payments') { d.settled = false; d.settledAt = 0; d.settledBy = ''; }
+}
+
+function expRemindLabel(d) {
+  if (!d.remind) return '';
+  const n = Math.max(0, parseInt(d.remindLead, 10) || 0);
+  const when = n === 0 ? 'on the day' : (n === 1 ? 'a day before' : (n === 7 ? 'a week before' : n + ' days before'));
+  const at = /^d{2}:d{2}$/.test(d.remindTime || '') ? fmtHM(d.remindTime) : '9:00 AM';
+  if (d.kind === 'iou') {
+    if (!d.due) return 'On — but there is no "pay back by" date to count down to';
+    return 'Telegram ' + when + ', at ' + at + (d.remindNag !== false ? ' · then weekly if it goes past' : '');
+  }
+  if (!d.day) return 'On — but there is no charge day to count down to';
+  return 'Telegram ' + when + ' the ' + ordinal(d.day) + ', at ' + at;
+}
+function ordinal(n) {
+  const v = parseInt(n, 10); if (isNaN(v)) return String(n);
+  const s = ['th', 'st', 'nd', 'rd'], k = v % 100;
+  return v + (s[(k - 20) % 10] || s[k] || s[0]);
 }
 
 /* The IOU card: what is left, what has been paid, and a place to add the next payment. */
@@ -3771,6 +3909,7 @@ function iouView(item) {
       kv('What for', d.what),
       kv('Pay back by', d.due && fmtDate(d.due)),
       kv('Status', d.settled ? '✓ Settled' : 'Outstanding'),
+      kv('Reminder', expRemindLabel(d)),
       kv('Notes', d.notes));
     host.appendChild(head);
 
@@ -3824,7 +3963,9 @@ function iouView(item) {
 }
 
 async function renderExpensesScreen(listEl, items, sub) {
-  let tab = (sub === 'iou' || sub === 'settled') ? sub : 'monthly';
+  let tab = (sub === 'iou' || sub === 'settled' || sub === 'summary') ? sub : 'monthly';
+  let catFilter = null;                       // set by tapping a category in the Summary
+  await expCatsLoad(items);
   const tabsEl = h('div', { class: 'tabs' });
   const body = h('div');
   listEl.appendChild(tabsEl); listEl.appendChild(body);
@@ -3873,24 +4014,119 @@ async function renderExpensesScreen(listEl, items, sub) {
         h('span', { class: 'v' }, fmtMYR(Math.abs(owed - owe)))));
   }
 
+  /* The Summary tab: the questions you actually ask — what do I pay every month
+     and for what, and who do I owe what. Monthly is grouped by category, money
+     owed is grouped by person, because a person can owe you on one thing and be
+     owed on another and only the net is worth knowing. */
+  function catRow(name, amount, count, share, onclick) {
+    return h('div', { class: 'sum-row', onclick: onclick },
+      h('div', { class: 'sum-top' },
+        h('span', { class: 'sum-name' }, name),
+        h('span', { class: 'sum-amt' }, fmtMYR(amount))),
+      h('div', { class: 'sum-bar' }, h('span', { style: { width: Math.max(2, Math.round(share * 100)) + '%' } })),
+      h('div', { class: 'sum-sub' }, count + (count === 1 ? ' item' : ' items') + ' · ' + Math.round(share * 100) + '% of the month'));
+  }
+
+  function byPerson(list) {
+    const m = new Map();
+    list.forEach(it => {
+      const d = it.data || {};
+      const who = (d.person || 'Someone').trim() || 'Someone';
+      const k = who.toLowerCase();
+      const e = m.get(k) || { who, owe: 0, owed: 0, n: 0 };
+      e.who = who;
+      if (d.dir === 'owed') e.owed += expLeft(d); else e.owe += expLeft(d);
+      e.n++;
+      m.set(k, e);
+    });
+    return [...m.values()].map(e => Object.assign(e, { net: e.owed - e.owe }))
+      .sort((a, b) => Math.abs(b.net) - Math.abs(a.net));
+  }
+
+  function summaryTab(L) {
+    const out = h('div');
+    const t = monthlyTotals(L.monthly);
+
+    // ---- what goes out every month, by category ----
+    const cats = Object.keys(t.byCat).sort((a, b) => t.byCat[b] - t.byCat[a]);
+    const counts = {};
+    L.monthly.filter(expLive).forEach(it => { const c = (it.data || {}).expCat || 'Other'; counts[c] = (counts[c] || 0) + 1; });
+    const mCard = h('div', { class: 'detail-card' },
+      h('div', { class: 'section-title' }, 'Every month'),
+      h('div', { class: 'big-total' }, fmtMYR(t.total)),
+      h('div', { class: 'big-total-sub' }, (t.count + (t.count === 1 ? ' cost' : ' costs'))
+        + (t.paused ? ' · ' + t.paused + ' paused' : '') + ' · ' + fmtMYR(t.total * 12) + ' a year'));
+    if (!cats.length) {
+      mCard.appendChild(h('div', { class: 'hint', style: { marginTop: '6px' } }, 'Nothing on the Monthly tab yet.'));
+    } else {
+      cats.forEach(c => mCard.appendChild(catRow(c, t.byCat[c], counts[c] || 0,
+        t.total ? t.byCat[c] / t.total : 0,
+        () => { tab = 'monthly'; catFilter = c; try { history.replaceState(null, '', '#/cat/expenses'); } catch (e) {} render(); })));
+      mCard.appendChild(h('div', { class: 'hint', style: { marginTop: '8px' } }, 'Tap a category to see what is in it.'));
+    }
+    out.appendChild(mCard);
+
+    // ---- money between you and people, netted off per person ----
+    const people = byPerson(L.iou);
+    const oweTotal = people.reduce((n, p) => n + p.owe, 0);
+    const owedTotal = people.reduce((n, p) => n + p.owed, 0);
+    const pCard = h('div', { class: 'detail-card' },
+      h('div', { class: 'section-title' }, 'Money owed'));
+    if (!people.length) {
+      pCard.appendChild(h('div', { class: 'hint', style: { marginTop: '2px' } }, 'Nothing owed either way.'));
+    } else {
+      pCard.appendChild(h('div', { class: 'kv' }, h('span', { class: 'k' }, 'You owe'),
+        h('span', { class: 'v', style: { color: '#ff8a8a' } }, fmtMYR(oweTotal))));
+      pCard.appendChild(h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Owed to you'),
+        h('span', { class: 'v', style: { color: 'var(--green, #3ec98a)' } }, fmtMYR(owedTotal))));
+      pCard.appendChild(h('div', { class: 'kv' }, h('span', { class: 'k' }, oweTotal > owedTotal ? 'Down overall' : 'Up overall'),
+        h('span', { class: 'v' }, fmtMYR(Math.abs(owedTotal - oweTotal)))));
+      pCard.appendChild(h('div', { class: 'section-title', style: { marginTop: '12px' } }, 'Person by person'));
+      people.forEach(p => {
+        const net = p.net;
+        const line = net === 0 ? 'square — ' + fmtMYR(p.owe) + ' each way'
+          : (net > 0 ? 'owes you ' + fmtMYR(net) : 'you owe ' + fmtMYR(-net));
+        pCard.appendChild(h('div', { class: 'sum-row', onclick: () => { tab = 'iou'; render(); } },
+          h('div', { class: 'sum-top' },
+            h('span', { class: 'sum-name' }, p.who),
+            h('span', { class: 'sum-amt', style: { color: net > 0 ? 'var(--green, #3ec98a)' : (net < 0 ? '#ff8a8a' : 'var(--muted)') } },
+              net === 0 ? '—' : fmtMYR(Math.abs(net)))),
+          h('div', { class: 'sum-sub' }, line + (p.n > 1 ? ' · across ' + p.n + ' things' : ''))));
+      });
+    }
+    out.appendChild(pCard);
+    return out;
+  }
+
   function render() {
     const L = lists();
+    if (tab === 'settled' && !L.settled.length) {     // the last one went back to outstanding
+      tab = 'iou';
+      try { history.replaceState(null, '', '#/cat/expenses/iou'); } catch (e) {}
+    }
     tabsEl.innerHTML = '';
-    [['monthly', 'Monthly (' + L.monthly.length + ')'],
-     ['iou', 'IOU (' + L.iou.length + ')'],
-     ['settled', 'Settled (' + L.settled.length + ')']].forEach(([k, label]) =>
+    const defs = [['summary', 'Summary'],
+     ['monthly', 'Monthly (' + L.monthly.length + ')'],
+     ['iou', 'IOU (' + L.iou.length + ')']];
+    if (L.settled.length) defs.push(['settled', 'Settled (' + L.settled.length + ')']);
+    defs.forEach(([k, label]) =>
       tabsEl.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => {
-        tab = k;
+        tab = k; catFilter = null;
         try { history.replaceState(null, '', k === 'monthly' ? '#/cat/expenses' : '#/cat/expenses/' + k); } catch (e) {}
         render();
       } }, label)));
 
     body.innerHTML = '';
-    const card = summaryCard(L);
+    if (tab === 'summary') { body.appendChild(summaryTab(L)); return; }
+    if (catFilter) body.appendChild(h('div', { class: 'filter-chip', onclick: () => { catFilter = null; render(); } },
+      catFilter + ' · ' + fmtMYR(L.monthly.filter(it => ((it.data || {}).expCat || 'Other') === catFilter).filter(expLive).reduce((n, it) => n + expAmt(it), 0)) + ' ✕'));
+    const card = catFilter ? null : summaryCard(L);
     if (card) body.appendChild(card);
     if (tab === 'iou') body.appendChild(h('div', { class: 'buy-note' }, 'Money between you and other people, either way round. Tap ✓ once it is paid back.'));
 
-    const list = L[tab];
+    const list = (tab === 'monthly' && catFilter)
+      ? L.monthly.filter(it => ((it.data || {}).expCat || 'Other') === catFilter)
+      : L[tab];
     if (!list.length) {
       body.appendChild(emptyState('expenses',
         tab === 'monthly' ? 'No monthly costs yet. Tap + to add one — Netflix, rent, insurance…'
@@ -6555,6 +6791,26 @@ function telegramSection(form) {
     try { await sendTelegram(form.telegramToken, form.telegramChatId, '✅ MyLife Hub — Telegram reminders are connected.'); toast('Sent! Check Telegram'); }
     catch (e) { toast('Failed: ' + e.message); }
   } }, 'Send test message');
+  const moneyInput = h('input', { value: form.telegramMoneyChatId, placeholder: 'leave blank to use the chat above',
+    oninput: e => form.telegramMoneyChatId = e.target.value, autocapitalize: 'none' });
+  const findMoneyBtn = h('button', { class: 'btn small secondary', type: 'button', onclick: async () => {
+    if (!form.telegramToken.trim()) { toast('Enter the bot token first'); return; }
+    findMoneyBtn.textContent = 'Looking…';
+    try {
+      const r = await fetch('https://api.telegram.org/bot' + form.telegramToken.trim() + '/getUpdates').then(x => x.json());
+      const upd = (r.result || []).reverse().find(u => (u.message && u.message.chat) || (u.channel_post && u.channel_post.chat));
+      const chat = upd && ((upd.message && upd.message.chat) || (upd.channel_post && upd.channel_post.chat));
+      if (!chat) toast('Message the money group from your bot first, then tap again');
+      else { form.telegramMoneyChatId = String(chat.id); moneyInput.value = form.telegramMoneyChatId; toast('Found chat ID: ' + form.telegramMoneyChatId); }
+    } catch (e) { toast('Failed: ' + e.message); }
+    findMoneyBtn.textContent = 'Find the money chat ID';
+  } }, 'Find the money chat ID');
+  const testMoneyBtn = h('button', { class: 'btn small', type: 'button', onclick: async () => {
+    const to = form.telegramMoneyChatId.trim() || form.telegramChatId.trim();
+    if (!form.telegramToken.trim() || !to) { toast('Enter token and a chat ID'); return; }
+    try { await sendTelegram(form.telegramToken, to, '💸 MyLife Hub — money reminders will come through here.'); toast('Sent! Check Telegram'); }
+    catch (e) { toast('Failed: ' + e.message); }
+  } }, 'Test the money chat');
   const help = h('details', { class: 'tg-help' },
     h('summary', null, 'How do I get a bot token & chat ID?'),
     h('ol', { class: 'help-list' },
@@ -6579,6 +6835,9 @@ function telegramSection(form) {
     h('div', { class: 'field' }, h('label', null, 'Chat ID'), chatInput,
       h('div', { class: 'hint' }, 'Message your bot once, then tap “Find my chat ID”.')),
     h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, findBtn, testBtn),
+    h('div', { class: 'field', style: { marginTop: '14px' } }, h('label', null, 'Money chat ID (optional)'), moneyInput,
+      h('div', { class: 'hint' }, 'Anything from Expenses — a bill about to go out, money owed coming due — goes here instead, so it is not mixed in with the rest. Make a second group (or a channel) with the same bot in it, message it once, and put its chat ID here. Leave it blank and money reminders go to the chat above like everything else.')),
+    h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } }, findMoneyBtn, testMoneyBtn),
     h('div', { class: 'hint', style: { marginTop: '8px' } }, 'When set, due reminders are sent to Telegram (delivered to your phone even after you close the app, as long as the app was open when the reminder came due).'));
 }
 
@@ -6586,7 +6845,7 @@ function telegramSection(form) {
 async function settingsScreen() {
   const s = await DB.getSettings();
   FRIENDS = Array.isArray(s.friends) ? s.friends : []; // so the grocery share box here can use the dropdown
-  const form = { telegramChatId: s.telegramChatId || '', telegramToken: s.telegramToken || '', wcAlerts: s.worldcupAlerts !== false, tripReminders: Object.assign({}, s.tripReminders || {}) };
+  const form = { telegramChatId: s.telegramChatId || '', telegramMoneyChatId: s.telegramMoneyChatId || '', telegramToken: s.telegramToken || '', wcAlerts: s.worldcupAlerts !== false, tripReminders: Object.assign({}, s.tripReminders || {}) };
   const gShareObj = { sharedWith: (s.groceryShare || []).slice() }; // grocery sharing list lives in settings
   const friendsObj = { list: (s.friends || []).map(f => ({ name: f.name || '', email: f.email || '' })) };
   const friendsEditor = () => {
@@ -6676,7 +6935,7 @@ async function settingsScreen() {
 
   const saveBtn = h('button', { class: 'btn', style: { marginTop: '18px' }, onclick: async () => {
     const friends = friendsObj.list.map(f => ({ name: (f.name || '').trim(), email: (f.email || '').trim().toLowerCase() })).filter(f => f.email);
-    await DB.saveSettings({ telegramChatId: form.telegramChatId.trim(), telegramToken: form.telegramToken.trim(), worldcupAlerts: form.wcAlerts, tripReminders: form.tripReminders, friends, groceryShare: cleanEmails(gShareObj.sharedWith), groceryShareSet: true, hiddenCats: [...hiddenObj.set] });
+    await DB.saveSettings({ telegramChatId: form.telegramChatId.trim(), telegramMoneyChatId: form.telegramMoneyChatId.trim(), telegramToken: form.telegramToken.trim(), worldcupAlerts: form.wcAlerts, tripReminders: form.tripReminders, friends, groceryShare: cleanEmails(gShareObj.sharedWith), groceryShareSet: true, hiddenCats: [...hiddenObj.set] });
     LS.set('mln_hidden_' + ((CURRENT && CURRENT.uid) || 'anon'), [...hiddenObj.set]); // home draws from this mirror instantly
     FRIENDS = friends;
     toast('Settings saved');
