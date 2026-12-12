@@ -857,10 +857,10 @@ async function processUser(u, apiKey, project, offMin, now, debug, tgtest, wcMat
             if (d.what) msg += `\n${d.what}`;
             if (left !== amt) msg += `\n${expFmt(amt - left)} of ${expFmt(amt)} already paid.`;
           } else {
-            const on = d.day ? ` on the ${ordinalOf(d.day)}` : ' this month';
+
             msg = (d.varies && !hasAmt)
-              ? `💸 ${d.title || 'A monthly cost'} is charged${on} — the amount varies, so check it.`
-              : `💸 ${d.title || 'A monthly cost'} — ${amtTxt}, charged${on}.`;
+              ? `💸 ${d.title || 'A monthly cost'} — the amount varies, so check it.`
+              : `💸 ${d.title || 'A monthly cost'} — ${amtTxt} a month.`;
             if (d.expCat) msg += `\n${d.expCat}`;
           }
           let ok = true;

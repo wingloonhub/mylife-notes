@@ -445,7 +445,7 @@ const CAT_GUIDE = {
   vault: { what: 'A password store — platform, username, password — kept behind your account password, which it asks for every time you open it.', unique: 'The only category locked behind your password on every open, with passwords masked until you reveal them.', reminders: null },
   memberships: { what: 'Keep membership cards and numbers with a photo of the card, and reorder them by priority.', unique: 'Snap the physical card and drag your most-used ones to the top.', reminders: null },
   tax: { what: 'File receipts by year and category with a photo, ready for tax time.', unique: 'Auto-organises receipts by tax year and category, so filing season is just a scroll.', reminders: null },
-  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance, an allowance you send home — and money owed between you and other people, either way round. The Monthly tab is your categories: make the ones you actually use, Entertainment or Bills or Allowance to family, then go into one to add what you pay. Nothing comes built in. Money owed takes a payment at a time, so a card carries what is LEFT, not what it started at.', unique: 'The Due tab is the one to open first — anything late, anything landing today, anything close enough to want warning about, soonest first, with the buttons to deal with it right there. The Summary tab answers the other questions: what do I pay every month and for what, and who do I owe what, netted off person by person, so someone who owes you on one thing and is owed on another shows up once, for the difference.', reminders: 'A money reminder lives on the card itself, not in Reminders, so bills and debts never get mixed in with the rest. Pick how far ahead you want warning and, like a Reminder card, whether it goes once or keeps nudging every 30 minutes to 4 hours until you tap "Turn off" — repeating only on the day itself, never overnight. Money owed also gets a weekly nudge while it stays late. Settings → Telegram can take a second chat ID just for these, so money has its own thread.' },
+  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance, an allowance you send home — and money owed between you and other people, either way round. The Monthly tab is your categories: make the ones you actually use, Entertainment or Bills or Allowance to family, then go into one to add what you pay. Nothing comes built in. Money owed takes a payment at a time, so a card carries what is LEFT, not what it started at.', unique: 'The Due tab is the one to open first: money owed that is late or close to its date, and monthly costs whose reminder is about to go off, soonest first, with the buttons to deal with them on the row. The Summary tab answers the other questions: what do I pay every month and for what, and who do I owe what, netted off person by person, so someone who owes you on one thing and is owed on another shows up once, for the difference. A cost whose amount changes — electricity, water — can be tagged so it is never counted as a firm figure: every total built from one carries a ≈.', reminders: 'A money reminder lives on the card itself, not in Reminders, so bills and debts never get mixed in with the rest. It is a Reminder card in every respect — the same When (once, weekly, every 2 weeks, monthly), the same day and time, and the same choice of going once or nudging every 30 minutes to 4 hours until you tap "Turn off" — run by the same code, so the two can never behave differently. Money owed also gets a weekly nudge while it stays past its date. Settings → Telegram can take a second chat ID just for these, so money has its own thread.' },
   party: { what: 'Plan a party — guests, budget, things to buy and games — and share it live with family by email.', unique: 'Live co-planning — everyone you invite edits the same party in real time.', reminders: null },
   trips: { what: 'Plan local or overseas trips: flights, travellers and their tickets, hotel check-in/out and a packing list. Can be shared live with your group.', unique: 'Keeps each traveller\'s ticket / boarding-pass QR in one place so it\'s ready at the airport.', reminders: 'Switched on in Settings → Trip Reminders and applied to every trip — Telegram alerts timed off departure, the return flight, and hotel check-in/out.' },
   buy: { what: 'One running list of things you need to buy — type the item, tap Add. Tick it off once you\'ve bought it, and add the shop, price or a note by tapping the item.', unique: 'Not groceries: the bigger one-off things you keep meaning to buy. Marks items Urgent or Soon and totals up roughly what the list will cost you.', reminders: null },
@@ -1119,13 +1119,6 @@ function buildEditor(cat, data, amOwner) {
         a(h('div', { class: 'field' }, varyBtn));
         a(varyHint);
         a(expCatField(data));
-        const dayF = field('Charged on day of the month', data, 'day', { type: 'number', inputmode: 'numeric',
-          placeholder: 'e.g. 15',
-          hint: '1–31 — the day the money actually leaves your account. That is what puts this on the Due tab as the '
-              + 'date comes round, and what sorts the list in the order you really pay things. Leave it blank if you '
-              + 'do not know; you just will not see it coming up. The reminder below is separate — that is when you '
-              + 'want to be TOLD, which need not be the same day.' });
-        a(dayF);
         a(expRemindSection(data));
         a(field('Notes', data, 'notes', { type: 'textarea' }));
       }
@@ -2423,7 +2416,6 @@ async function renderDetail(cat, item) {
                 : 'every month · the amount changes, and no typical figure is set')
             : 'every month · ' + fmtMYR((parseFloat(data.amount) || 0) * 12) + ' a year'),
           kv('Category', data.expCat),
-          kv('Charged on', data.day ? ('day ' + data.day + ' of the month') : '— no day set, so it never shows on the Due tab'),
           kv('Status', data.stopped ? '⏸ Paused — left out of the total' : 'Being paid'),
           kv('Reminder', expRemindLabel(data)),
           kv('Notes', data.notes)));
@@ -2575,7 +2567,6 @@ function summary(cat, data, opts = {}) {
                  ? (expHasAmt({ data: data }) ? '↕ around ' + fmtMYR(data.amount) + ' a month' : '↕ varies — no figure yet')
                  : fmtMYR(data.amount) + ' a month',
                opts.hideCat ? '' : data.expCat,
-               (opts.hideDue || !data.day) ? '' : ('day ' + data.day),
                data.stopped ? '⏸ paused' : ''].filter(Boolean).join(' · ') };
     }
     case 'events': return { title: data.title || 'Event', meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
@@ -3878,12 +3869,14 @@ function expDueList(items, now) {
       if (n < 0) out.push({ it, n, bucket: 'overdue', on: d.due });
       else if (n <= win) out.push({ it, n, bucket: n === 0 ? 'today' : 'soon', on: d.due });
     } else {
-      if (d.stopped) return;
-      const day = parseInt(d.day, 10);
-      if (!(day >= 1 && day <= 31)) return;
-      const on = expChargeOnOrAfter(today, day);
-      const n = on ? expDaysTo(today, on) : NaN;
-      if (!isNaN(n) && n <= win) out.push({ it, n, bucket: n === 0 ? 'today' : 'soon', on });
+      if (d.stopped || !d.remind) return;
+      const o = remOccur(expRem(d), now);
+      // the one running now, else the next one due
+      const at = (o.cur && remNagging(expRem(d), now)) ? o.cur.startMs : o.next;
+      if (!at) return;
+      const on = localDateStr(new Date(at));
+      const n = expDaysTo(today, on);
+      if (!isNaN(n) && n >= 0 && n <= win) out.push({ it, n, bucket: n === 0 ? 'today' : 'soon', on });
     }
   });
   return out.sort((a, b) => a.n - b.n);
@@ -3892,7 +3885,7 @@ function expDueWhen(e) {
   const d = e.it.data || {};
   const verb = d.kind === 'iou'
     ? (d.dir === 'owed' ? 'due back to you' : 'to pay back')
-    : 'goes out';
+    : 'reminder';
   if (e.n < 0) return (-e.n) + (e.n === -1 ? ' day' : ' days') + ' late · was ' + fmtDate(e.on);
   if (e.n === 0) return verb + ' today';
   if (e.n === 1) return verb + ' tomorrow · ' + fmtDate(e.on);
@@ -3908,18 +3901,6 @@ function expDueWhen(e) {
 const EXP_NAG = { '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000 };
 const expNagTxt = f => ({ '30m': 'every 30 min until off', '1h': 'every hour until off',
                           '2h': 'every 2 hours until off', '4h': 'every 4 hours until off' }[f] || 'once');
-/* the next time a "charged on day N" falls, counting today; a short month takes
-   its last day, so a bill on the 31st still lands in February */
-function expChargeOnOrAfter(todayStr, day) {
-  const y0 = +todayStr.slice(0, 4), m0 = +todayStr.slice(5, 7) - 1;
-  for (let k = 0; k < 3; k++) {
-    const y = y0 + Math.floor((m0 + k) / 12), m = (m0 + k) % 12;
-    const last = new Date(y, m + 1, 0).getDate();
-    const s = y + '-' + String(m + 1).padStart(2, '0') + '-' + String(Math.min(day, last)).padStart(2, '0');
-    if (s >= todayStr) return s;
-  }
-  return '';
-}
 /* Exactly the Reminder category's reckoning, on exactly its settings — there is
    no second copy of the rules here to drift out of step. */
 function expOccur(d, now) { return remOccur(expRem(d), now); }
@@ -4028,12 +4009,6 @@ function expRemindSection(data) {
       a(field('Day of the month', r, 'monthDay', { type: 'number', inputmode: 'numeric',
         hint: '1–31. If the month is shorter, it uses the last day (e.g. 31 → 30 or 28).' }));
       a(field('At', r, 'time', { type: 'time' }));
-      const day = parseInt(data.day, 10);
-      if (day >= 1 && day <= 31 && parseInt(r.monthDay, 10) !== day) {
-        a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
-          'The cost itself is charged on the ' + ordinal(day) + '. The reminder goes off on the '
-          + ordinal(r.monthDay) + ' — set them apart if you want the warning early.'));
-      }
     }
     if (r.freq == null) r.freq = 'once';
     a(selectField('How often to remind', r, 'freq',
@@ -4062,8 +4037,7 @@ function expRemindSection(data) {
     // start it on the date the card already knows about, rather than a bare 1st
     if (data.remind) {
       if (!iou) {
-        const day = parseInt(data.day, 10);
-        if (day >= 1 && day <= 31 && (r.monthDay == null || r.monthDay === '1')) r.monthDay = String(day);
+        if (r.monthDay == null || r.monthDay === '1') r.monthDay = String(new Date().getDate());
       } else if (r.schedule === 'once' && !r.when && /^\d{4}-\d{2}-\d{2}$/.test(data.due || '')) {
         r.when = data.due + 'T' + (r.time || '09:00');
       }
@@ -4244,10 +4218,7 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
     const ious = items.filter(it => expKind(it) === 'iou');
     return {
       monthly: items.filter(it => expKind(it) === 'monthly')
-        .sort((a, b) => {                                 // by billing day, then name
-          const da = parseInt((a.data || {}).day, 10) || 99, dbb = parseInt((b.data || {}).day, 10) || 99;
-          return da - dbb || String((a.data || {}).title || '').localeCompare(String((b.data || {}).title || ''));
-        }),
+        .sort((a, b) => String((a.data || {}).title || '').localeCompare(String((b.data || {}).title || ''))),
       iou: ious.filter(expOpen).sort((a, b) => String((a.data || {}).due || '9999').localeCompare(String((b.data || {}).due || '9999'))),
       settled: ious.filter(it => !expOpen(it))
     };
@@ -4600,8 +4571,8 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
     }
     const groups = [
       ['overdue', 'Late', 'Past the date it was meant to be paid back.'],
-      ['today', 'Today', 'Landing today.'],
-      ['soon', 'Coming up', 'Landing in the next ' + EXP_DUE_WIN + ' days.']
+      ['today', 'Today', 'Money owed due today, and reminders going off today.'],
+      ['soon', 'Coming up', 'In the next ' + EXP_DUE_WIN + ' days.']
     ];
     groups.forEach(([key, title, blurb]) => {
       const mine = due.filter(e => e.bucket === key);
