@@ -1095,7 +1095,7 @@ function buildEditor(cat, data, amOwner) {
         const dueF = field('Pay back by (optional)', data, 'due', { type: 'date' });
         a(dueF);
         a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } }, 'It stays on the IOU list, counted either way, until you tap ✓ to settle it.'));
-        a(expRemindSection(data, dueF));
+        a(expRemindSection(data));
         a(field('Notes', data, 'notes', { type: 'textarea' }));
       } else {
         a(field('What for', data, 'title', { placeholder: 'e.g. Netflix' }));
@@ -1120,9 +1120,9 @@ function buildEditor(cat, data, amOwner) {
         a(varyHint);
         a(expCatField(data));
         const dayF = field('Charged on day of the month', data, 'day', { type: 'number', inputmode: 'numeric',
-          placeholder: 'e.g. 15', hint: '1–31. Puts the list in the order you actually pay things, and is what a reminder counts down to.' });
+          placeholder: 'e.g. 15', hint: '1–31. Orders the list the way you actually pay things, and drives the Due tab. The reminder below keeps its own date.' });
         a(dayF);
-        a(expRemindSection(data, dayF));
+        a(expRemindSection(data));
         a(field('Notes', data, 'notes', { type: 'textarea' }));
       }
       break;
@@ -2559,14 +2559,14 @@ function summary(cat, data, opts = {}) {
         const owed = data.dir === 'owed';
         const total = parseFloat(data.amount) || 0, left = expLeft(data), paid = total - left;
         return { title: (expNagging(data, Date.now()) ? '🔔 ' : '') + (data.person || 'Someone'),
-          meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(data.remindFreq) : '',
+          meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(expRem(data).freq) : '',
                  (owed ? 'owes you ' : 'you owe ') + fmtMYR(left),
                  (paid > 0 && left > 0) ? ('paid ' + fmtMYR(paid) + ' of ' + fmtMYR(total)) : '',
                  data.what, (opts.hideDue || !data.due) ? '' : ('by ' + fmtDate(data.due)),
                  data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
       }
       return { title: (expNagging(data, Date.now()) ? '🔔 ' : '') + (data.title || 'Expense'),
-        meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(data.remindFreq) : '',
+        meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(expRem(data).freq) : '',
                data.varies
                  ? (expHasAmt({ data: data }) ? '↕ around ' + fmtMYR(data.amount) + ' a month' : '↕ varies — no figure yet')
                  : fmtMYR(data.amount) + ' a month',
@@ -3858,16 +3858,15 @@ function expDaysTo(fromStr, toStr) {
   return Math.round((b - a) / 86400000);
 }
 /* What needs your attention now: anything late, anything landing today, and
-   anything close enough that you would want the warning. "Close enough" is the
-   lead you set on its reminder — the same window the Telegram message uses —
-   or three days for a card with no reminder at all, so a date you simply typed
-   in still surfaces. */
+   anything landing in the next few days. The reminder you set is a separate
+   thing — it goes to Telegram on its own schedule; this is the tab you open. */
+const EXP_DUE_WIN = 3;   // days of "coming up" on the Due tab
 function expDueList(items, now) {
   const today = localDateStr(new Date(now));
   const out = [];
   (items || []).forEach(it => {
     const d = it.data || {};
-    const win = d.remind ? Math.max(0, parseInt(d.remindLead, 10) || 0) : 3;
+    const win = EXP_DUE_WIN;
     if (d.kind === 'iou') {
       if (d.settled || expLeft(d) <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) return;
       const n = expDaysTo(today, d.due);
@@ -3917,38 +3916,10 @@ function expChargeOnOrAfter(todayStr, day) {
   }
   return '';
 }
-function expOccur(d, now) {
-  if (!d.remind) return { cur: null, next: null };
-  const lead = Math.max(0, parseInt(d.remindLead, 10) || 0);
-  const at = /^\d{2}:\d{2}$/.test(d.remindTime || '') ? d.remindTime : '09:00';
-  const hh = +at.slice(0, 2), mm = +at.slice(3, 5);
-  let target = '';
-  if (d.kind === 'iou') {
-    if (d.settled || !/^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) return { cur: null, next: null };
-    target = d.due;
-  } else {
-    if (d.stopped) return { cur: null, next: null };
-    const day = parseInt(d.day, 10);
-    if (!(day >= 1 && day <= 31)) return { cur: null, next: null };
-    target = expChargeOnOrAfter(localDateStr(new Date(now)), day);
-  }
-  if (!target) return { cur: null, next: null };
-  const start = new Date(target + 'T00:00'); start.setHours(hh, mm, 0, 0);
-  const end = new Date(target + 'T00:00'); end.setHours(23, 59, 59, 999);
-  const startMs = start.getTime(), endMs = end.getTime();
-  // whichever comes next: the single heads-up, or the day itself
-  const heads = new Date(target + 'T00:00');
-  heads.setDate(heads.getDate() - lead); heads.setHours(hh, mm, 0, 0);
-  const headsMs = heads.getTime();
-  if (now < startMs) return { cur: null, next: now <= headsMs ? headsMs : startMs };
-  if (now > endMs) return { cur: null, next: null };
-  return { cur: { key: target, startMs: startMs, endMs: endMs }, next: null };
-}
-function expNagging(d, now) {
-  if (!d.remind || !EXP_NAG[d.remindFreq]) return false;
-  const o = expOccur(d, now);
-  return !!(o.cur && d._ackKey !== o.cur.key);
-}
+/* Exactly the Reminder category's reckoning, on exactly its settings — there is
+   no second copy of the rules here to drift out of step. */
+function expOccur(d, now) { return remOccur(expRem(d), now); }
+function expNagging(d, now) { return !!(d.remind && remNagging(expRem(d), now)); }
 /* the ⏹ Turn off control, shown on a card only while it is actually going off */
 function expTurnOff(item, after) {
   const d = item.data || {};
@@ -3956,10 +3927,10 @@ function expTurnOff(item, after) {
   return h('div', { class: 'detail-card' },
     h('div', { class: 'section-title' }, '🔔 Reminding you now'),
     h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
-      'Going off ' + expNagTxt(d.remindFreq) + '. Turning it off stops this one — it comes back for the next.'),
+      'Going off ' + expNagTxt(expRem(d).freq) + '. Turning it off stops this one — it comes back for the next.'),
     h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
       const o = expOccur(d, Date.now());
-      if (o.cur) d._ackKey = o.cur.key;
+      if (o.cur) expRem(d)._ackKey = o.cur.key;
       try { await DB.saveItem(item); } catch (e) { toast('Could not save that'); return; }
       toast('Turned off until next time');
       if (after) after();
@@ -3970,77 +3941,112 @@ function expTurnOff(item, after) {
    Kept on the money card itself rather than in the Reminder notebook, so the
    two never get mixed up. They go out on Telegram like every other reminder,
    to their own chat if one is set in Settings. */
-const EXP_LEADS = [{ value: '0', label: 'On the day' }, { value: '1', label: '1 day before' },
-                   { value: '2', label: '2 days before' }, { value: '3', label: '3 days before' },
-                   { value: '5', label: '5 days before' }, { value: '7', label: 'A week before' }];
-/* The Reminder block on an expense. It is handed the date field that sits just
-   above it — the day of the month, or the pay-back date — because a reminder
-   with no date to count down to can never go off, and the old version left you
-   to notice that yourself. Now it names the date it is using, and says so
-   plainly when there isn't one. */
-function expRemindSection(data, dateField) {
+/* An expense reminder is the Reminder category's, field for field: you set the
+   schedule yourself rather than a lead tied to the charge date, and the very
+   same remOccur / remNagging decide when it goes off. Settings live under
+   data.rem so the names cannot collide with the expense's own.
+   Cards written before this carried remindLead / remindTime / remindFreq; they
+   are folded into the same shape once, on the day they were actually firing. */
+function expRem(data) {
+  if (!data.rem || typeof data.rem !== 'object') {
+    const time = /^\d{2}:\d{2}$/.test(data.remindTime || '') ? data.remindTime : '09:00';
+    const r = { active: true, freq: data.remindFreq || 'once', time: time };
+    const lead = Math.max(0, parseInt(data.remindLead, 10) || 0);
+    if (data.kind === 'iou') {
+      r.schedule = 'once';
+      if (/^\d{4}-\d{2}-\d{2}$/.test(data.due || '')) {
+        const t = new Date(data.due + 'T00:00');
+        t.setDate(t.getDate() - lead);
+        r.when = localDateStr(t) + 'T' + time;
+      } else r.when = '';
+    } else {
+      r.schedule = 'monthly';
+      const day = parseInt(data.day, 10);
+      r.monthDay = String(day >= 1 && day <= 31 ? Math.max(1, day - lead) : 1);
+    }
+    data.rem = r;
+  }
+  if (data.rem.active == null) data.rem.active = true;
+  return data.rem;
+}
+function expRemWhen(data) {
+  const r = expRem(data);
+  const at = /^\d{2}:\d{2}$/.test(r.time || '') ? fmtHM(r.time) : '12:00 AM';
+  if (r.schedule === 'once') return r.when ? ('once, on ' + fmtDT(r.when)) : 'once — but no date is set';
+  if (r.schedule === 'weekly') return 'every ' + DOW[Number(r.weekday) || 0] + ', at ' + at;
+  if (r.schedule === 'fortnightly') return 'every 2 weeks on ' + DOW[Number(r.weekday) || 0] + ', at ' + at;
+  return 'the ' + ordinal(r.monthDay) + ' of each month, at ' + at;
+}
+function expRemindSection(data) {
   const iou = data.kind === 'iou';
   const box = h('div');
   if (data.remind == null) data.remind = false;
-  if (data.remindLead == null) data.remindLead = iou ? '3' : '1';
-  if (data.remindTime == null) data.remindTime = '09:00';
   if (iou && data.remindNag == null) data.remindNag = true;
-  const dateInput = dateField ? dateField.querySelector('input') : null;
-  const ord = n => n + (n % 100 >= 11 && n % 100 <= 13 ? 'th' : ({ 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] || 'th'));
+  const r = expRem(data);
 
   const inner = h('div', { style: { display: data.remind ? '' : 'none' } });
-  const dateLine = h('div');
-  const paintDate = () => {
-    dateLine.innerHTML = '';
-    const day = parseInt(data.day, 10);
-    const has = iou ? /^\d{4}-\d{2}-\d{2}$/.test(data.due || '') : (day >= 1 && day <= 31);
-    if (has) {
-      dateLine.appendChild(h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
-        iou ? ('Counting down to ' + fmtDate(data.due) + ' — the “Pay back by” date just above.')
-            : ('Counting down to the ' + ord(day) + ' of each month — the day just above. '
-               + 'If a month is shorter, it uses the last day.')));
-      return;
-    }
-    const fix = h('button', { class: 'btn small', type: 'button', style: { marginTop: '6px' } },
-      iou ? 'Pick a date above' : 'Use today, the ' + ord(new Date().getDate()));
-    fix.onclick = () => {
-      if (iou) { if (dateInput) { dateInput.focus(); try { dateInput.showPicker(); } catch (e) {} } return; }
-      data.day = String(new Date().getDate());
-      if (dateInput) dateInput.value = data.day;
-      paintDate();
-    };
-    dateLine.appendChild(h('div', { class: 'warn-line' },
-      iou ? '⚠ No “Pay back by” date above, so there is nothing to count down to — this reminder will never go off.'
-          : '⚠ No day of the month above, so there is nothing to count down to — this reminder will never go off.'));
-    dateLine.appendChild(fix);
-  };
-  // the date lives in its own field above; keep this in step as it is typed
-  if (dateInput) dateInput.addEventListener('input', paintDate);
-
   const rebuild = () => {
     inner.innerHTML = '';
-    inner.appendChild(dateLine);
-    paintDate();
-    inner.appendChild(field('How many days warning', data, 'remindLead', { type: 'number', inputmode: 'numeric',
-      placeholder: 'e.g. 3', hint: 'Days before the date. 0 is on the day itself.' }));
-    inner.appendChild(field('Time of day', data, 'remindTime', { type: 'time' }));
-    if (data.remindFreq == null) data.remindFreq = 'once';
-    inner.appendChild(selectField('How often to remind', data, 'remindFreq',
+    const a = n => inner.appendChild(n);
+    a(selectField('When', r, 'schedule',
+      [{ value: 'once', label: 'Once — a specific date' },
+       { value: 'weekly', label: 'Weekly — a day of the week' },
+       { value: 'fortnightly', label: 'Once every 2 weeks' },
+       { value: 'monthly', label: 'Monthly — a date each month' }],
+      () => rebuild()));
+    if (r.schedule === 'once') {
+      const curDate = () => (r.when && r.when.split('T')[0]) || '';
+      const curTime = () => (r.when && r.when.split('T')[1]) || '09:00';
+      a(h('div', { class: 'row2' },
+        h('div', { class: 'field' }, h('label', null, 'Date'),
+          h('input', { type: 'date', value: curDate(), oninput: e => { r.when = (e.target.value || '') + 'T' + curTime(); } })),
+        h('div', { class: 'field' }, h('label', null, 'Time'),
+          h('input', { type: 'time', value: curTime(), oninput: e => { r.when = (curDate() || localDateStr(new Date())) + 'T' + (e.target.value || '09:00'); } }))));
+      if (!curDate()) a(h('div', { class: 'warn-line' }, '⚠ No date set, so this reminder will never go off.'));
+    } else if (r.schedule === 'weekly' || r.schedule === 'fortnightly') {
+      if (r.weekday == null) r.weekday = '1';
+      const wdOpts = [1, 2, 3, 4, 5, 6, 0].map(i => ({ value: String(i), label: DOW[i] }));
+      if (r.schedule === 'fortnightly') {
+        const wd = Number(r.weekday);
+        if (!r.startDate || new Date(r.startDate + 'T00:00').getDay() !== wd) {
+          const t = new Date(); t.setHours(0, 0, 0, 0);
+          t.setDate(t.getDate() + ((((wd - t.getDay()) + 7) % 7) || 7));
+          r.startDate = localDateStr(t);
+        }
+        a(selectField('Day of the week', r, 'weekday', wdOpts, () => { r.startDate = ''; rebuild(); }));
+        a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } }, 'Repeats every 2 weeks on this day, starting the next one.'));
+      } else {
+        a(selectField('Day of the week', r, 'weekday', wdOpts));
+      }
+      a(field('At', r, 'time', { type: 'time' }));
+    } else {
+      if (r.monthDay == null) r.monthDay = '1';
+      a(field('Day of the month', r, 'monthDay', { type: 'number', inputmode: 'numeric',
+        hint: '1–31. If the month is shorter, it uses the last day (e.g. 31 → 30 or 28).' }));
+      a(field('At', r, 'time', { type: 'time' }));
+      const day = parseInt(data.day, 10);
+      if (day >= 1 && day <= 31 && parseInt(r.monthDay, 10) !== day) {
+        a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
+          'The cost itself is charged on the ' + ordinal(day) + '. The reminder goes off on the '
+          + ordinal(r.monthDay) + ' — set them apart if you want the warning early.'));
+      }
+    }
+    if (r.freq == null) r.freq = 'once';
+    a(selectField('How often to remind', r, 'freq',
       [{ value: 'once', label: 'Just once' },
        { value: '30m', label: 'Every 30 min until I turn it off' },
        { value: '1h', label: 'Every 1 hour until I turn it off' },
        { value: '2h', label: 'Every 2 hours until I turn it off' },
        { value: '4h', label: 'Every 4 hours until I turn it off' }]));
-    inner.appendChild(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
-      'The heads-up above goes once. Repeating then keeps nudging you on '
-      + (iou ? 'the day it is due' : 'the day it is charged') + ' itself, from that time until the end of the day, '
-      + 'or until you tap “Turn off” on the card. Never overnight, and turning it off only stops that one — it comes back for the next.'));
+    a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
+      'Sent to your Telegram, to the money chat if you have set one. When it\u2019s repeating, tap \u201CTurn off\u201D on the card to stop it.'));
     if (iou) {
       const nagBtn = h('button', { class: 'btn small ' + (data.remindNag ? '' : 'secondary'), type: 'button' },
-        (data.remindNag ? '✓ ' : '') + 'Keep nudging me weekly if it goes past the date');
+        (data.remindNag ? '✓ ' : '') + 'Also nudge me weekly while it is past the date');
       nagBtn.onclick = () => { data.remindNag = !data.remindNag; nagBtn.className = 'btn small ' + (data.remindNag ? '' : 'secondary');
-        nagBtn.textContent = (data.remindNag ? '✓ ' : '') + 'Keep nudging me weekly if it goes past the date'; };
-      inner.appendChild(h('div', { class: 'field' }, nagBtn));
+        nagBtn.textContent = (data.remindNag ? '✓ ' : '') + 'Also nudge me weekly while it is past the date'; };
+      a(h('div', { class: 'field' }, nagBtn));
+      a(h('div', { class: 'hint' }, 'Needs a "Pay back by" date above — that is what counts as past.'));
     }
   };
   rebuild();
@@ -4049,19 +4055,19 @@ function expRemindSection(data, dateField) {
   const btn = h('button', { class: 'btn small ' + (data.remind ? '' : 'secondary'), type: 'button' }, lbl());
   btn.onclick = () => {
     data.remind = !data.remind;
-    // switching it on with no day set would make a reminder that never fires;
-    // today's date is a guess you can see and change, which beats silence
-    if (data.remind && !iou) {
-      const day = parseInt(data.day, 10);
-      if (!(day >= 1 && day <= 31)) {
-        data.day = String(new Date().getDate());
-        if (dateInput) dateInput.value = data.day;
+    // start it on the date the card already knows about, rather than a bare 1st
+    if (data.remind) {
+      if (!iou) {
+        const day = parseInt(data.day, 10);
+        if (day >= 1 && day <= 31 && (r.monthDay == null || r.monthDay === '1')) r.monthDay = String(day);
+      } else if (r.schedule === 'once' && !r.when && /^\d{4}-\d{2}-\d{2}$/.test(data.due || '')) {
+        r.when = data.due + 'T' + (r.time || '09:00');
       }
+      rebuild();
     }
     btn.className = 'btn small ' + (data.remind ? '' : 'secondary');
     btn.textContent = lbl();
     inner.style.display = data.remind ? '' : 'none';
-    if (data.remind) paintDate();
   };
   box.appendChild(h('div', { class: 'section-title' }, 'Reminder'));
   box.appendChild(h('div', { class: 'field' }, btn));
@@ -4110,16 +4116,11 @@ function expSyncSettled(d) {
 
 function expRemindLabel(d) {
   if (!d.remind) return '';
-  const n = Math.max(0, parseInt(d.remindLead, 10) || 0);
-  const when = n === 0 ? 'on the day' : (n === 1 ? 'a day before' : (n === 7 ? 'a week before' : n + ' days before'));
-  const at = /^\d{2}:\d{2}$/.test(d.remindTime || '') ? fmtHM(d.remindTime) : '9:00 AM';
-  const nag = EXP_NAG[d.remindFreq] ? ' · ' + expNagTxt(d.remindFreq) : '';
-  if (d.kind === 'iou') {
-    if (!d.due) return 'On — but there is no "pay back by" date to count down to';
-    return 'Telegram ' + when + ', at ' + at + nag + (d.remindNag !== false ? ' · then weekly if it goes past' : '');
-  }
-  if (!d.day) return 'On — but there is no charge day to count down to';
-  return 'Telegram ' + when + ' the ' + ordinal(d.day) + ', at ' + at + nag;
+  const r = expRem(d);
+  const nag = EXP_NAG[r.freq] ? ' · ' + expNagTxt(r.freq) : '';
+  if (r.schedule === 'once' && !r.when) return 'On — but no date is set for it';
+  const tail = (d.kind === 'iou' && d.remindNag !== false && d.due) ? ' · then weekly if it goes past' : '';
+  return 'Telegram ' + expRemWhen(d) + nag + tail;
 }
 function ordinal(n) {
   const v = parseInt(n, 10); if (isNaN(v)) return String(n);
@@ -4596,7 +4597,7 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
     const groups = [
       ['overdue', 'Late', 'Past the date it was meant to be paid back.'],
       ['today', 'Today', 'Landing today.'],
-      ['soon', 'Coming up', 'Close enough that you would want the warning.']
+      ['soon', 'Coming up', 'Landing in the next ' + EXP_DUE_WIN + ' days.']
     ];
     groups.forEach(([key, title, blurb]) => {
       const mine = due.filter(e => e.bucket === key);

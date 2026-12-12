@@ -392,6 +392,37 @@ function remMessage(d, first) {
    Model: repeatSel daily|weekly|monthly|yearly|custom (custom = interval N of customUnit),
    weekdays[] multi-select for weekly, anchor = startDate (drives monthly day / yearly date and
    interval counting), repeatMode forever|until|count. Mirrors the client implementation. */
+/* The same fold-forward the app does: an expense's reminder settings live under
+   d.rem in the Reminder category's own shape. Older cards carried
+   remindLead / remindTime / remindFreq, and are read as the schedule they were
+   in fact firing on. Assigning it back onto d means the next write persists it. */
+function expRemOf(d) {
+  if (!d.rem || typeof d.rem !== 'object') {
+    const time = /^\d{2}:\d{2}$/.test(d.remindTime || '') ? d.remindTime : '09:00';
+    const r = { active: true, freq: d.remindFreq || 'once', time: time };
+    const lead = Math.max(0, parseInt(d.remindLead, 10) || 0);
+    if (d.kind === 'iou') {
+      r.schedule = 'once';
+      if (/^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) {
+        const t = new Date(d.due + 'T00:00:00Z');
+        t.setUTCDate(t.getUTCDate() - lead);
+        r.when = t.toISOString().slice(0, 10) + 'T' + time;
+      } else r.when = '';
+    } else {
+      r.schedule = 'monthly';
+      const day = parseInt(d.day, 10);
+      r.monthDay = String(day >= 1 && day <= 31 ? Math.max(1, day - lead) : 1);
+    }
+    d.rem = r;
+  }
+  if (d.rem.active == null) d.rem.active = true;
+  return d.rem;
+}
+function ordinalOf(n) {
+  const v = parseInt(n, 10); if (isNaN(v)) return String(n);
+  const s = ['th', 'st', 'nd', 'rd'], k = v % 100;
+  return v + (s[(k - 20) % 10] || s[k] || s[0]);
+}
 // ---- Expenses: the few sums the money reminders need ----
 const EXP_NAG = { '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000 };
 function expMoney(v) { const n = parseFloat(v); return isNaN(n) ? 0 : n; }
@@ -791,95 +822,72 @@ async function processUser(u, apiKey, project, offMin, now, debug, tgtest, wcMat
   }
 
   // ---- Expenses: money reminders ----
-  // Kept apart from the Reminder category on purpose, and sent to their own chat
-  // when one is set, so a bill going out never lands in among the rest.
-  // The heads-up on the lead day always goes once. A repeat setting adds nagging
-  // ON THE DAY ITSELF, from the chosen time until the end of it, or until the
-  // card's "Turn off" is tapped — so it never runs for days, and never at 3am.
+  // Kept apart from the Reminder category and sent to their own chat when one is
+  // set, so a bill going out never lands in among the rest — but the schedule and
+  // the nagging are the Reminder category's exactly, run through the same
+  // remCurrent, on the same settings under d.rem. Money owed keeps one extra of
+  // its own: a weekly nudge while it is past the date, which is about the debt
+  // rather than the reminder.
   if (token && moneyChat) for (const it of items.filter(i => i.cat === 'expenses')) {
     const d = it.data || {};
-    if (!d.remind) continue;
-    const lead = Math.max(0, parseInt(d.remindLead, 10) || 0);
-    const at = /^\d{2}:\d{2}$/.test(d.remindTime || '') ? d.remindTime : '09:00';
     const amt = expMoney(d.amount);
     const iou = d.kind === 'iou';
     const left = iou ? expOutstanding(d) : amt;
-
-    // what this card is counting down to
-    let target = '';
-    if (iou) {
-      if (!d.settled && left > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) target = d.due;
-    } else if (!d.stopped) {
-      const day = parseInt(d.day, 10);
-      target = (day >= 1 && day <= 31) ? chargeDateOnOrAfter(todayStr, day) : '';
-    }
-    const days = target ? daysBetween(todayStr, target) : NaN;
-    const interval = EXP_NAG[d.remindFreq] || 0;
-
-    // the words, shared by both modes
     const who = iou ? ((d.person || 'someone').trim() || 'someone') : '';
     const owed = iou && d.dir === 'owed';
-    const dueLine = n => (n === 0 ? 'today' : (n === 1 ? 'tomorrow' : 'in ' + n + ' days'));
-    const tail = () => {
-      let m = '';
-      if (iou) {
-        if (d.what) m += `\n${d.what}`;
-        if (left !== amt) m += `\n${expFmt(amt - left)} of ${expFmt(amt)} already paid.`;
-      } else if (d.expCat) m += `\n${d.expCat}`;
-      return m;
-    };
-    // a cost tagged as varying has no figure worth quoting, or only a typical one
     const hasAmt = d.amount != null && d.amount !== '' && !isNaN(parseFloat(d.amount));
     const amtTxt = d.varies ? (hasAmt ? 'around ' + expFmt(amt) : 'the amount varies, so check it') : expFmt(amt);
-    const dueMsg = n => iou
-      ? `💸 ${owed ? who + ' owes you' : 'You owe ' + who} ${expFmt(left)} — due ${dueLine(n)} (${fmtDateOnly(target)}).${tail()}`
-      : (d.varies && !hasAmt
-          ? `💸 ${d.title || 'A monthly cost'} goes out ${dueLine(n)} (${fmtDateOnly(target)}) — ${amtTxt}.${tail()}`
-          : `💸 ${d.title || 'A monthly cost'} — ${amtTxt} goes out ${dueLine(n)} (${fmtDateOnly(target)}).${tail()}`);
+    let changed = false;
 
-    // ---- on the day, repeating until turned off ----
-    if (interval && days === 0) {
-      if (d._ackKey === target) continue;          // turned off for this one
-      if (nowHM < at) continue;                    // not yet the chosen time
-      if (d._lastNagKey === target && now - (d._lastNag || 0) < interval) continue;
-      try { await tg(token, moneyChat, dueMsg(0)); sent++; } catch (e) { continue; }
-      d._lastNagKey = target; d._lastNag = now;
-      await patchData(project, uid, idToken, it.id, d);
-      continue;
+    // the scheduled reminder, exactly as a Reminder card behaves
+    if (d.remind && !(iou ? d.settled : d.stopped)) {
+      const r = expRemOf(d);
+      const cur = remCurrent(r, now, userOff);
+      if (cur && r._ackKey !== cur.key && now <= cur.startMs + REM_WINDOW) {
+        const interval = EXP_NAG[r.freq] || 0;
+        let fire = false;
+        if (!interval) { if (r._firedKey !== cur.key) fire = true; }
+        else if (r._lastNagKey !== cur.key) fire = true;
+        else if (now - (r._lastNag || 0) >= interval) fire = true;
+        if (fire && (!iou || left > 0)) {
+          let msg;
+          if (iou) {
+            msg = `💸 ${owed ? who + ' owes you' : 'You owe ' + who} ${expFmt(left)}`
+                + (d.due ? ` — due ${fmtDateOnly(d.due)}` : '') + '.';
+            if (d.what) msg += `\n${d.what}`;
+            if (left !== amt) msg += `\n${expFmt(amt - left)} of ${expFmt(amt)} already paid.`;
+          } else {
+            const on = d.day ? ` on the ${ordinalOf(d.day)}` : ' this month';
+            msg = (d.varies && !hasAmt)
+              ? `💸 ${d.title || 'A monthly cost'} is charged${on} — the amount varies, so check it.`
+              : `💸 ${d.title || 'A monthly cost'} — ${amtTxt}, charged${on}.`;
+            if (d.expCat) msg += `\n${d.expCat}`;
+          }
+          let ok = true;
+          try { await tg(token, moneyChat, msg); sent++; } catch (e) { ok = false; }
+          if (ok) {
+            if (!interval) r._firedKey = cur.key;
+            else { r._lastNag = now; r._lastNagKey = cur.key; }
+            changed = true;
+          }
+        }
+      }
     }
 
-    if (nowHM < at) continue;                      // not yet the chosen time today
-
-    // ---- the single heads-up (and, for money owed, one on the day) ----
-    if (!iou) {
-      if (!target || days < 0 || days > lead) continue;
-      const period = target.slice(0, 7);           // one per calendar month, whatever the lead
-      if (d._notifiedCharge === period) continue;
-      try { await tg(token, moneyChat, dueMsg(days)); sent++; } catch (e) { continue; }
-      d._notifiedCharge = period;
-      await patchData(project, uid, idToken, it.id, d);
-      continue;
+    // money owed, still owing after the date: one nudge a week, on its own
+    if (iou && !d.settled && left > 0 && d.remindNag !== false
+        && /^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) {
+      const late = daysBetween(d.due, todayStr);
+      if (late >= 7 && nowHM >= '09:00'
+          && (!d._notifiedLate || daysBetween(d._notifiedLate, todayStr) >= 7)) {
+        let msg = `💸 ${owed ? who + ' still owes you' : 'You still owe ' + who} ${expFmt(left)}`
+                + ` — ${late} days past ${fmtDateOnly(d.due)}.`;
+        if (d.what) msg += `\n${d.what}`;
+        try { await tg(token, moneyChat, msg); sent++; d._notifiedLate = todayStr; changed = true; } catch (e) {}
+      }
     }
 
-    if (!target) continue;
-    const dd = days;
-    // Each is stamped with the date it is FOR, not with today, so a cron run
-    // missed or repeated changes nothing.
-    let msg = null, stamp = null, mark = d.due;
-    if (dd > 0 && dd <= lead && d._notifiedLead !== d.due) {
-      msg = dueMsg(dd); stamp = '_notifiedLead';
-    } else if (dd === 0 && d._notifiedDue !== d.due) {
-      msg = dueMsg(0); stamp = '_notifiedDue';
-    } else if (dd <= -7 && d.remindNag !== false
-               && (!d._notifiedLate || daysBetween(d._notifiedLate, todayStr) >= 7)) {
-      msg = `💸 ${owed ? who + ' still owes you' : 'You still owe ' + who} ${expFmt(left)} — ${-dd} days past ${fmtDateOnly(d.due)}.`;
-      if (d.what) msg += `\n${d.what}`;
-      stamp = '_notifiedLate'; mark = todayStr;
-    }
-    if (!msg) continue;
-    try { await tg(token, moneyChat, msg); sent++; } catch (e) { continue; }
-    d[stamp] = mark;
-    await patchData(project, uid, idToken, it.id, d);
+    if (changed) await patchData(project, uid, idToken, it.id, d);
   }
 
   // Football live-score push (only if a key is configured and the user hasn't opted out).
