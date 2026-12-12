@@ -3756,13 +3756,18 @@ const catHash = name => '#/cat/expenses/in/' + encodeURIComponent(name);
 let EXP_CATS = EXP_CATS_SEED.slice();
 let _expCatsLoaded = false;
 const expFiled = it => ((it.data || {}).kind !== 'iou' ? ((it.data || {}).expCat || '').trim() : '');
-async function expCatsLoad(items) {
+/* mayPrune: the one-time clearing out of the ten categories the app used to
+   ship with. It decides what to keep by what is filed under it, so it is only
+   safe when handed EVERY expense. Called from anywhere else — the editor, which
+   has no list — it would read "nothing is filed under Utilities" and delete a
+   category you made yourself. Only the expenses screen passes true. */
+async function expCatsLoad(items, mayPrune) {
   if (!_expCatsLoaded) {
     try {
       const it = await DB.getItem('_expcats', '_expcats');
       const list = it && it.data && it.data.list;
       if (Array.isArray(list) && list.length) EXP_CATS = list.filter(c => typeof c === 'string' && c.trim()).slice(0, 60);
-      if (it && it.data && !it.data.pruned) {
+      if (mayPrune && Array.isArray(items) && it && it.data && !it.data.pruned) {
         const used = new Set((items || []).map(x => expFiled(x).toLowerCase()).filter(Boolean));
         const keep = EXP_CATS.filter(c => !EXP_CATS_LEGACY.includes(c) || used.has(c.toLowerCase()));
         EXP_CATS = keep;
@@ -3813,7 +3818,7 @@ function expCatField(data) {
     // a link leaves it empty — which used to make you invent a category you
     // already had. Fetch it once, then redraw with the real options.
     if (!_expCatsLoaded) {
-      expCatsLoad([]).then(() => { if (!adding || !data.expCat) draw(); }).catch(() => {});
+      expCatsLoad([]).then(() => { if (!adding || !data.expCat) draw(); }).catch(() => {});   // no list here, so never prunes
       wrap.appendChild(h('label', null, 'Category'));
       wrap.appendChild(h('div', { class: 'hint' }, 'Loading your categories…'));
       return;
@@ -4209,7 +4214,7 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
   let catFilter = null;        // the category you have gone into, '#/cat/expenses/in/<name>'
   let adding = false;          // the "new category" box is open
   let renaming = false;        // the rename box inside a category is open
-  await expCatsLoad(items);
+  await expCatsLoad(items, true);   // the only caller holding every expense
   if (sub === 'in' && sub2) {
     try { catFilter = decodeURIComponent(sub2); } catch (e) { catFilter = sub2; }
     tab = 'monthly';
