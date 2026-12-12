@@ -26,6 +26,7 @@
 // ============================================================
 
 const { DATE, occurrencesBetween } = require('./_mysched.js');
+const { verifiedEmail } = require('./_auth.js');
 
 const DEFAULT_API_KEY = 'AIzaSyAPWqJaH3hexwmO0PjtzUf17I-FpyLDO-A';
 const DEFAULT_PROJECT = 'mylife-notes';
@@ -121,12 +122,29 @@ module.exports = async (req, res) => {
   let body = req.body;
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { body = {}; } }
   body = body || {};
-  const email = String(body.email || '').trim().toLowerCase();
+  let email = String(body.email || '').trim().toLowerCase();
   const key = String(body.key || '').trim();
+  const idToken = String(body.idToken || '').trim();
   const from = String(body.from || '').trim();
   const to = String(body.to || '').trim();
 
-  if (!email || !key) { res.status(400).json({ error: 'email and key are required' }); return; }
+  // Two ways in. A signed-in MyTrip proves who it is, and needs nothing
+  // pasted; a pairing key is still taken, for anything that cannot sign in
+  // and for the days when one app is deployed and the other is not.
+  let proved = false;
+  if (idToken) {
+    try { email = await verifiedEmail(idToken); proved = true; }
+    catch (e) {
+      // A sign-in that cannot be checked is only a refusal when it was the
+      // only thing offered. With a key as well, fall back to it rather than
+      // break a connection that was working — which is exactly what happens
+      // on the day this is deployed and MYTRIP_API_KEY is not set yet.
+      if (!key) { res.status(403).json({ error: String((e && e.message) || e) }); return; }
+      email = String(body.email || '').trim().toLowerCase();
+    }
+  }
+  if (!email) { res.status(400).json({ error: 'email is required' }); return; }
+  if (!proved && !key) { res.status(400).json({ error: 'Sign in to MyTrip, or paste a pairing key.' }); return; }
   if (!DATE.test(from) || !DATE.test(to)) { res.status(400).json({ error: 'from and to must be YYYY-MM-DD' }); return; }
   if (to < from) { res.status(400).json({ error: 'to is before from' }); return; }
   const days = Math.round((Date.parse(to) - Date.parse(from)) / 86400000) + 1;
@@ -138,16 +156,26 @@ module.exports = async (req, res) => {
   if (!who) { res.status(403).json({ error: 'That email is not set up for syncing on this site.' }); return; }
 
   try {
-    const { idToken, uid } = await signIn(who.email, who.password, apiKey);
+    const { idToken: idToken2, uid } = await signIn(who.email, who.password, apiKey);
 
-    const conn = await getItem(project, uid, idToken, CONNECT_ID);
-    const stored = (conn && conn.data && conn.data.key) || '';
-    if (!stored || stored !== key) {
-      res.status(403).json({ error: 'That pairing key does not match. Create a new one in MyLife Hub → Settings → Connected apps.' });
-      return;
+    const conn = await getItem(project, uid, idToken2, CONNECT_ID);
+    const cdata = (conn && conn.data) || {};
+    if (proved) {
+      // Signed in as the same person. The switch in Settings → Connected
+      // apps is the way to stop it, and it is off only if you turned it off.
+      if (cdata.allowMyTrip === false) {
+        res.status(403).json({ error: 'MyTrip is switched off in MyLife Hub → Settings → Connected apps.' });
+        return;
+      }
+    } else {
+      const stored = cdata.key || '';
+      if (!stored || stored !== key) {
+        res.status(403).json({ error: 'That pairing key does not match. Create a new one in MyLife Hub → Settings → Connected apps.' });
+        return;
+      }
     }
 
-    const rows = await datedItems(project, uid, idToken);
+    const rows = await datedItems(project, uid, idToken2);
     const items = [];
     for (const row of rows) {
       const d = row.data || {};

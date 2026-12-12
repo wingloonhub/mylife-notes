@@ -24,6 +24,8 @@
 //    FB_PROJECT  (optional) Firebase project id (default "mylife-notes")
 // ============================================================
 
+const { verifiedEmail } = require('./_auth.js');
+
 const DEFAULT_API_KEY = 'AIzaSyAPWqJaH3hexwmO0PjtzUf17I-FpyLDO-A';
 const DEFAULT_PROJECT = 'mylife-notes';
 const CONNECT_ID = '_connect';          // where the pairing key lives
@@ -122,12 +124,29 @@ module.exports = async (req, res) => {
   let body = req.body;
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch (e) { body = {}; } }
   body = body || {};
-  const email = String(body.email || '').trim().toLowerCase();
+  let email = String(body.email || '').trim().toLowerCase();
   const key = String(body.key || '').trim();
+  const token = String(body.idToken || '').trim();
   const action = String(body.action || 'upsert');
   const trip = body.trip || {};
 
-  if (!email || !key) { res.status(400).json({ error: 'email and key are required' }); return; }
+  // Two ways in: a signed-in MyTrip, which proves who it is, or the pairing
+  // key, which is still taken. See api/_auth.js for why an email alone is
+  // not one of them.
+  let proved = false;
+  if (token) {
+    try { email = await verifiedEmail(token); proved = true; }
+    catch (e) {
+      // A sign-in that cannot be checked is only a refusal when it was the
+      // only thing offered. With a key as well, fall back to it rather than
+      // break a connection that was working — which is exactly what happens
+      // on the day this is deployed and MYTRIP_API_KEY is not set yet.
+      if (!key) { res.status(403).json({ error: String((e && e.message) || e) }); return; }
+      email = String(body.email || '').trim().toLowerCase();
+    }
+  }
+  if (!email) { res.status(400).json({ error: 'email is required' }); return; }
+  if (!proved && !key) { res.status(400).json({ error: 'Sign in to MyTrip, or paste a pairing key.' }); return; }
   if (!['test', 'upsert', 'delete'].includes(action)) { res.status(400).json({ error: 'unknown action' }); return; }
   if (action !== 'test' && !trip.id) { res.status(400).json({ error: 'trip.id is required' }); return; }
 
@@ -139,12 +158,20 @@ module.exports = async (req, res) => {
   try {
     const { idToken, uid } = await signIn(who.email, who.password, apiKey);
 
-    // the pairing key, as it stands in your own data right now
+    // How it is allowed in, as it stands in your own data right now
     const conn = await getItem(project, uid, idToken, CONNECT_ID);
-    const stored = (conn && conn.data && conn.data.key) || '';
-    if (!stored || stored !== key) {
-      res.status(403).json({ error: 'That pairing key does not match. Create a new one in MyLife Hub → Settings → Connected apps.' });
-      return;
+    const cdata = (conn && conn.data) || {};
+    if (proved) {
+      if (cdata.allowMyTrip === false) {
+        res.status(403).json({ error: 'MyTrip is switched off in MyLife Hub → Settings → Connected apps.' });
+        return;
+      }
+    } else {
+      const stored = cdata.key || '';
+      if (!stored || stored !== key) {
+        res.status(403).json({ error: 'That pairing key does not match. Create a new one in MyLife Hub → Settings → Connected apps.' });
+        return;
+      }
     }
 
     if (action === 'test') { res.status(200).json({ ok: true, connectedTo: email }); return; }

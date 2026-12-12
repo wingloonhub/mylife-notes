@@ -445,7 +445,7 @@ const CAT_GUIDE = {
   vault: { what: 'A password store — platform, username, password — kept behind your account password, which it asks for every time you open it.', unique: 'The only category locked behind your password on every open, with passwords masked until you reveal them.', reminders: null },
   memberships: { what: 'Keep membership cards and numbers with a photo of the card, and reorder them by priority.', unique: 'Snap the physical card and drag your most-used ones to the top.', reminders: null },
   tax: { what: 'File receipts by year and category with a photo, ready for tax time.', unique: 'Auto-organises receipts by tax year and category, so filing season is just a scroll.', reminders: null },
-  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance, an allowance you send home — and money owed between you and other people, either way round. Categories are your own: add Entertainment or Pets or Allowance to family and file costs under them. Money owed takes a payment at a time, so a card carries what is LEFT, not what it started at.', unique: 'The Summary tab answers the questions you actually ask — what do I pay every month and for what, and who do I owe what. Costs are totalled by category with a year-at-this-rate figure; money owed is netted off person by person, so someone who owes you on one thing and is owed on another shows up once, for the difference.', reminders: 'A money reminder lives on the card itself, not in Reminders, so bills and debts never get mixed in with the rest. A monthly cost counts down to the day it is charged and messages you once a month; money owed gives you a heads-up before the date, one on the day, then a weekly nudge if it goes past. Settings → Telegram can take a second chat ID just for these, so money has its own thread.' },
+  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance, an allowance you send home — and money owed between you and other people, either way round. The Monthly tab is your categories: make the ones you actually use, Entertainment or Bills or Allowance to family, then go into one to add what you pay. Nothing comes built in. Money owed takes a payment at a time, so a card carries what is LEFT, not what it started at.', unique: 'The Summary tab answers the questions you actually ask — what do I pay every month and for what, and who do I owe what. Costs are totalled by category with a year-at-this-rate figure; money owed is netted off person by person, so someone who owes you on one thing and is owed on another shows up once, for the difference.', reminders: 'A money reminder lives on the card itself, not in Reminders, so bills and debts never get mixed in with the rest. A monthly cost counts down to the day it is charged and messages you once a month; money owed gives you a heads-up before the date, one on the day, then a weekly nudge if it goes past. Settings → Telegram can take a second chat ID just for these, so money has its own thread.' },
   party: { what: 'Plan a party — guests, budget, things to buy and games — and share it live with family by email.', unique: 'Live co-planning — everyone you invite edits the same party in real time.', reminders: null },
   trips: { what: 'Plan local or overseas trips: flights, travellers and their tickets, hotel check-in/out and a packing list. Can be shared live with your group.', unique: 'Keeps each traveller\'s ticket / boarding-pass QR in one place so it\'s ready at the airport.', reminders: 'Switched on in Settings → Trip Reminders and applied to every trip — Telegram alerts timed off departure, the return flight, and hotel check-in/out.' },
   buy: { what: 'One running list of things you need to buy — type the item, tap Add. Tick it off once you\'ve bought it, and add the shop, price or a note by tapping the item.', unique: 'Not groceries: the bigger one-off things you keep meaning to buy. Marks items Urgent or Soon and totals up roughly what the list will cost you.', reminders: null },
@@ -2473,7 +2473,7 @@ function shoppingView(item, cat) {
 }
 
 /* ---------------- list-row summaries ---------------- */
-function summary(cat, data) {
+function summary(cat, data, opts = {}) {
   switch (cat) {
     case 'recipes': {
       const ingArr = (data.ingredients || []).map(x => typeof x === 'string' ? { name: x } : (x || {}));
@@ -2536,7 +2536,7 @@ function summary(cat, data) {
                  data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
       }
       return { title: (data.remind ? '🔔 ' : '') + (data.title || 'Expense'),
-        meta: [fmtMYR(data.amount) + ' a month', data.expCat, data.day ? ('day ' + data.day) : '',
+        meta: [fmtMYR(data.amount) + ' a month', opts.hideCat ? '' : data.expCat, data.day ? ('day ' + data.day) : '',
                data.stopped ? '⏸ paused' : ''].filter(Boolean).join(' · ') };
     }
     case 'events': return { title: data.title || 'Event', meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
@@ -3716,8 +3716,13 @@ async function calendarScreen(sub) {
    _expcats item (not in settings, which is replaced wholesale on every save),
    and any category already in use is folded back in, so a category can never
    go missing from under the items filed in it. */
-const EXP_CATS_SEED = ['Subscription', 'Utilities', 'Rent / Mortgage', 'Insurance', 'Loan',
-                  'Phone / Internet', 'Transport', 'Childcare / Education', 'Groceries', 'Other'];
+const EXP_CATS_SEED = [];        // none to begin with: you make the ones you actually use
+// what the app used to ship with. Kept only to clean them out of lists saved
+// before categories became yours — one that something is filed under stays.
+const EXP_CATS_LEGACY = ['Subscription', 'Utilities', 'Rent / Mortgage', 'Insurance', 'Loan',
+                         'Phone / Internet', 'Transport', 'Childcare / Education', 'Groceries', 'Other'];
+const UNCAT = 'Uncategorised';   // where a cost filed under nothing shows up, so it is never hidden
+const catHash = name => '#/cat/expenses/in/' + encodeURIComponent(name);
 let EXP_CATS = EXP_CATS_SEED.slice();
 let _expCatsLoaded = false;
 async function expCatsLoad(items) {
@@ -3726,6 +3731,13 @@ async function expCatsLoad(items) {
       const it = await DB.getItem('_expcats', '_expcats');
       const list = it && it.data && it.data.list;
       if (Array.isArray(list) && list.length) EXP_CATS = list.filter(c => typeof c === 'string' && c.trim()).slice(0, 60);
+      if (it && it.data && !it.data.pruned) {
+        const used = new Set((items || []).map(x => ((x.data || {}).expCat || '').trim().toLowerCase()).filter(Boolean));
+        const keep = EXP_CATS.filter(c => !EXP_CATS_LEGACY.includes(c) || used.has(c.toLowerCase()));
+        EXP_CATS = keep;
+        _expCatsLoaded = true;
+        try { await DB.saveItem({ id: '_expcats', cat: '_expcats', data: { list: EXP_CATS, pruned: true } }); } catch (e) {}
+      }
     } catch (e) {}
     _expCatsLoaded = true;
   }
@@ -3738,7 +3750,7 @@ async function expCatsLoad(items) {
 async function expCatsSave(list) {
   EXP_CATS = list.slice(0, 60);
   _expCatsLoaded = true;
-  try { await DB.saveItem({ id: '_expcats', cat: '_expcats', data: { list: EXP_CATS } }); return true; }
+  try { await DB.saveItem({ id: '_expcats', cat: '_expcats', data: { list: EXP_CATS, pruned: true } }); return true; }
   catch (e) { toast('Could not save the category'); return false; }
 }
 /* Returns the category as stored — the existing one if it is only a case away,
@@ -3759,7 +3771,8 @@ function expCatField(data) {
     wrap.innerHTML = '';
     const opts = EXP_CATS.slice();
     if (data.expCat && !opts.includes(data.expCat)) opts.unshift(data.expCat);
-    if (!data.expCat) data.expCat = opts[0] || 'Other';
+    if (!data.expCat) data.expCat = opts[0] || '';
+    if (!opts.length) adding = true;              // nothing to pick from yet, so go straight to naming one
     const sel = h('select', { style: { flex: '1', minWidth: '0' }, onchange: e => data.expCat = e.target.value },
       opts.map(c => h('option', { value: c, selected: data.expCat === c ? 'selected' : null }, c)));
     const newIn = h('input', { placeholder: 'e.g. Entertainment', maxlength: '40', style: { flex: '1', minWidth: '0' } });
@@ -3962,10 +3975,16 @@ function iouView(item) {
   return host;
 }
 
-async function renderExpensesScreen(listEl, items, sub) {
+async function renderExpensesScreen(listEl, items, sub, sub2) {
   let tab = (sub === 'iou' || sub === 'settled' || sub === 'summary') ? sub : 'monthly';
-  let catFilter = null;                       // set by tapping a category in the Summary
+  let catFilter = null;        // the category you have gone into, '#/cat/expenses/in/<name>'
+  let adding = false;          // the "new category" box is open
+  let renaming = false;        // the rename box inside a category is open
   await expCatsLoad(items);
+  if (sub === 'in' && sub2) {
+    try { catFilter = decodeURIComponent(sub2); } catch (e) { catFilter = sub2; }
+    tab = 'monthly';
+  }
   const tabsEl = h('div', { class: 'tabs' });
   const body = h('div');
   listEl.appendChild(tabsEl); listEl.appendChild(body);
@@ -3986,7 +4005,7 @@ async function renderExpensesScreen(listEl, items, sub) {
   function monthlyTotals(list) {
     const live = list.filter(expLive);
     const byCat = {};
-    live.forEach(it => { const c = (it.data || {}).expCat || 'Other'; byCat[c] = (byCat[c] || 0) + expAmt(it); });
+    live.forEach(it => { const c = ((it.data || {}).expCat || '').trim() || UNCAT; byCat[c] = (byCat[c] || 0) + expAmt(it); });
     return { total: live.reduce((n, it) => n + expAmt(it), 0), count: live.length, byCat, paused: list.length - live.length };
   }
 
@@ -3994,13 +4013,12 @@ async function renderExpensesScreen(listEl, items, sub) {
     if (tab === 'monthly') {
       const t = monthlyTotals(L.monthly);
       if (!L.monthly.length) return null;
-      const card = h('div', { class: 'detail-card' },
+      // just the headline: the categories underneath already break it down
+      return h('div', { class: 'detail-card' },
         h('div', { class: 'big-total' }, fmtMYR(t.total)),
-        h('div', { class: 'big-total-sub' }, 'every month · ' + (t.count + (t.count === 1 ? ' cost' : ' costs')) + (t.paused ? ' · ' + t.paused + ' paused' : '')));
-      Object.keys(t.byCat).sort((a, b) => t.byCat[b] - t.byCat[a]).forEach(c =>
-        card.appendChild(h('div', { class: 'kv' }, h('span', { class: 'k' }, c), h('span', { class: 'v' }, fmtMYR(t.byCat[c])))));
-      card.appendChild(h('div', { class: 'hint', style: { marginTop: '10px' } }, 'A year of this is ' + fmtMYR(t.total * 12) + '.'));
-      return card;
+        h('div', { class: 'big-total-sub' }, 'every month · ' + (t.count + (t.count === 1 ? ' cost' : ' costs'))
+          + (t.paused ? ' · ' + t.paused + ' paused' : '')
+          + (t.total ? ' · ' + fmtMYR(t.total * 12) + ' a year' : '')));
     }
     const open = L.iou;
     if (!open.length && tab === 'iou') return null;
@@ -4050,7 +4068,7 @@ async function renderExpensesScreen(listEl, items, sub) {
     // ---- what goes out every month, by category ----
     const cats = Object.keys(t.byCat).sort((a, b) => t.byCat[b] - t.byCat[a]);
     const counts = {};
-    L.monthly.filter(expLive).forEach(it => { const c = (it.data || {}).expCat || 'Other'; counts[c] = (counts[c] || 0) + 1; });
+    L.monthly.filter(expLive).forEach(it => { const c = ((it.data || {}).expCat || '').trim() || UNCAT; counts[c] = (counts[c] || 0) + 1; });
     const mCard = h('div', { class: 'detail-card' },
       h('div', { class: 'section-title' }, 'Every month'),
       h('div', { class: 'big-total' }, fmtMYR(t.total)),
@@ -4061,8 +4079,8 @@ async function renderExpensesScreen(listEl, items, sub) {
     } else {
       cats.forEach(c => mCard.appendChild(catRow(c, t.byCat[c], counts[c] || 0,
         t.total ? t.byCat[c] / t.total : 0,
-        () => { tab = 'monthly'; catFilter = c; try { history.replaceState(null, '', '#/cat/expenses'); } catch (e) {} render(); })));
-      mCard.appendChild(h('div', { class: 'hint', style: { marginTop: '8px' } }, 'Tap a category to see what is in it.'));
+        () => { tab = 'monthly'; catFilter = c; try { history.replaceState(null, '', catHash(c)); } catch (e) {} render(); })));
+      mCard.appendChild(h('div', { class: 'hint', style: { marginTop: '8px' } }, 'Tap a category to open it.'));
     }
     out.appendChild(mCard);
 
@@ -4098,47 +4116,190 @@ async function renderExpensesScreen(listEl, items, sub) {
     return out;
   }
 
-  function render() {
-    const L = lists();
-    if (tab === 'settled' && !L.settled.length) {     // the last one went back to outstanding
-      tab = 'iou';
-      try { history.replaceState(null, '', '#/cat/expenses/iou'); } catch (e) {}
+  /* The FAB means different things depending on where you are: a new category at
+     the top of Monthly, a new cost once you are inside one. */
+  function setFab() {
+    const old = $app().querySelector('.fab');
+    if (!old) return;
+    let title, go;
+    if (tab === 'monthly' && !catFilter) {
+      title = 'New category';
+      go = () => { adding = true; render(); };
+    } else if (tab === 'monthly' && catFilter) {
+      title = 'Add a cost to ' + catFilter;
+      go = () => {
+        _prefill = { cat: 'expenses',
+          data: { kind: 'monthly', expCat: catFilter === UNCAT ? '' : catFilter },
+          from: catFilter, note: '＋ New cost in “' + catFilter + '”. Nothing is saved until you tap Save.' };
+        navigate('#/edit/expenses');
+      };
+    } else {
+      title = 'Add';
+      go = () => navigate('#/edit/expenses');
     }
-    tabsEl.innerHTML = '';
-    const defs = [['summary', 'Summary'],
-     ['monthly', 'Monthly (' + L.monthly.length + ')'],
-     ['iou', 'IOU (' + L.iou.length + ')']];
-    if (L.settled.length) defs.push(['settled', 'Settled (' + L.settled.length + ')']);
-    defs.forEach(([k, label]) =>
-      tabsEl.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => {
-        tab = k; catFilter = null;
-        try { history.replaceState(null, '', k === 'monthly' ? '#/cat/expenses' : '#/cat/expenses/' + k); } catch (e) {}
-        render();
-      } }, label)));
+    old.replaceWith(h('button', { class: 'fab', title: title, onclick: go }, '+'));
+  }
 
-    body.innerHTML = '';
-    if (tab === 'summary') { body.appendChild(summaryTab(L)); return; }
-    if (catFilter) body.appendChild(h('div', { class: 'filter-chip', onclick: () => { catFilter = null; render(); } },
-      catFilter + ' · ' + fmtMYR(L.monthly.filter(it => ((it.data || {}).expCat || 'Other') === catFilter).filter(expLive).reduce((n, it) => n + expAmt(it), 0)) + ' ✕'));
-    const card = catFilter ? null : summaryCard(L);
+  /* Every category, including empty ones you just made, plus an Uncategorised
+     bucket so a cost filed under nothing is never invisible. */
+  function catGroups(monthly) {
+    const g = new Map();
+    EXP_CATS.forEach(c => g.set(c, { name: c, items: [], total: 0, live: 0 }));
+    monthly.forEach(it => {
+      const name = ((it.data || {}).expCat || '').trim() || UNCAT;
+      if (!g.has(name)) g.set(name, { name, items: [], total: 0, live: 0 });
+      const e = g.get(name);
+      e.items.push(it);
+      if (expLive(it)) { e.total += expAmt(it); e.live++; }
+    });
+    const all = [...g.values()].filter(e => e.name !== UNCAT || e.items.length);
+    return all.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  }
+
+  async function makeCategory(name) {
+    const made = await expCatAdd(name);
+    if (!made) { toast('Give the category a name'); return false; }
+    adding = false;
+    catFilter = made;
+    try { history.replaceState(null, '', catHash(made)); } catch (e) {}
+    toast('Category added: ' + made);
+    render();
+    return true;
+  }
+
+  function newCategoryBox() {
+    const input = h('input', { placeholder: 'e.g. Entertainment', maxlength: '40', style: { flex: '1', minWidth: '0' },
+      onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); makeCategory(input.value); } } });
+    const box = h('div', { class: 'detail-card' },
+      h('div', { class: 'section-title' }, 'New category'),
+      h('div', { style: { display: 'flex', gap: '6px' } },
+        input,
+        h('button', { class: 'btn small', type: 'button', style: { flex: 'none' },
+          onclick: () => makeCategory(input.value) }, 'Create'),
+        h('button', { class: 'btn small secondary', type: 'button', style: { flex: 'none' },
+          onclick: () => { adding = false; render(); } }, 'Cancel')),
+      h('div', { class: 'hint', style: { marginTop: '6px' } },
+        'Entertainment, Bills, Allowance to family — however you actually think about where the money goes.'));
+    setTimeout(() => input.focus(), 30);
+    return box;
+  }
+
+  /* Inside one category: its own total, its costs, and the two things you can do
+     to the category itself. */
+  function categoryScreen(L) {
+    const mine = L.monthly.filter(it => (((it.data || {}).expCat || '').trim() || UNCAT) === catFilter);
+    const live = mine.filter(expLive);
+    const total = live.reduce((n, it) => n + expAmt(it), 0);
+    body.appendChild(h('div', { class: 'filter-chip', onclick: () => {
+      catFilter = null;
+      try { history.replaceState(null, '', '#/cat/expenses'); } catch (e) {}
+      render();
+    } }, '‹ All categories'));
+    body.appendChild(h('div', { class: 'detail-card' },
+      h('div', { class: 'section-title' }, catFilter),
+      h('div', { class: 'big-total' }, fmtMYR(total)),
+      h('div', { class: 'big-total-sub' }, 'every month · ' + (live.length + (live.length === 1 ? ' cost' : ' costs'))
+        + (mine.length - live.length ? ' · ' + (mine.length - live.length) + ' paused' : '')
+        + (total ? ' · ' + fmtMYR(total * 12) + ' a year' : ''))));
+    if (!mine.length) {
+      body.appendChild(emptyState('expenses', 'Nothing in ' + catFilter + ' yet. Tap + to add the first one.', true));
+    } else {
+      body.appendChild(itemRows(mine, 'monthly', true));
+    }
+    if (catFilter !== UNCAT) body.appendChild(categoryTools(mine.length));
+  }
+
+  function categoryTools(count) {
+    const box = h('div', { class: 'detail-card' });
+    const draw = () => {
+      box.innerHTML = '';
+      box.appendChild(h('div', { class: 'section-title' }, 'This category'));
+      if (renaming) {
+        const input = h('input', { value: catFilter, maxlength: '40', style: { flex: '1', minWidth: '0' } });
+        const save = async () => {
+          const to = String(input.value || '').trim().replace(/\s+/g, ' ').slice(0, 40);
+          if (!to) { toast('Give it a name'); return; }
+          if (to === catFilter) { renaming = false; draw(); return; }
+          if (EXP_CATS.some(c => c.toLowerCase() === to.toLowerCase())) { toast('There is already a category called that'); return; }
+          const from = catFilter;
+          await expCatsSave(EXP_CATS.map(c => (c === from ? to : c)));
+          // every cost filed under the old name moves with it
+          for (const it of items.filter(x => (((x.data || {}).expCat || '').trim() === from))) {
+            it.data.expCat = to;
+            try { await DB.saveItem(it); } catch (e) {}
+          }
+          renaming = false; catFilter = to;
+          try { history.replaceState(null, '', catHash(to)); } catch (e) {}
+          toast('Renamed to ' + to);
+          render();
+        };
+        box.appendChild(h('div', { style: { display: 'flex', gap: '6px' } }, input,
+          h('button', { class: 'btn small', type: 'button', style: { flex: 'none' }, onclick: save }, 'Save'),
+          h('button', { class: 'btn small secondary', type: 'button', style: { flex: 'none' },
+            onclick: () => { renaming = false; draw(); } }, 'Cancel')));
+        box.appendChild(h('div', { class: 'hint', style: { marginTop: '6px' } },
+          count ? ('All ' + count + (count === 1 ? ' cost' : ' costs') + ' in here move with it.') : 'Nothing is filed under it yet.'));
+        setTimeout(() => input.focus(), 30);
+        return;
+      }
+      box.appendChild(h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap' } },
+        h('button', { class: 'btn small secondary', type: 'button', onclick: () => { renaming = true; draw(); } }, '✎ Rename'),
+        h('button', { class: 'btn small secondary', type: 'button', onclick: async () => {
+          if (count) { toast('Move or delete its ' + count + (count === 1 ? ' cost' : ' costs') + ' first'); return; }
+          if (!confirmDel('Delete the category “' + catFilter + '”? Nothing is filed under it.')) return;
+          const gone = catFilter;
+          await expCatsSave(EXP_CATS.filter(c => c !== gone));
+          catFilter = null;
+          try { history.replaceState(null, '', '#/cat/expenses'); } catch (e) {}
+          toast('Category deleted');
+          render();
+        } }, '🗑 Delete category')));
+      if (count) box.appendChild(h('div', { class: 'hint', style: { marginTop: '6px' } },
+        'A category can only be deleted once it is empty, so nothing is ever lost with it.'));
+    };
+    draw();
+    return box;
+  }
+
+  function monthlyTab(L) {
+    const groups = catGroups(L.monthly);
+    const card = summaryCard(L);
     if (card) body.appendChild(card);
-    if (tab === 'iou') body.appendChild(h('div', { class: 'buy-note' }, 'Money between you and other people, either way round. Tap ✓ once it is paid back.'));
-
-    const list = (tab === 'monthly' && catFilter)
-      ? L.monthly.filter(it => ((it.data || {}).expCat || 'Other') === catFilter)
-      : L[tab];
-    if (!list.length) {
-      body.appendChild(emptyState('expenses',
-        tab === 'monthly' ? 'No monthly costs yet. Tap + to add one — Netflix, rent, insurance…'
-          : tab === 'iou' ? 'Nothing owed either way. Tap + and pick “Money owed”.'
-          : 'Nothing settled yet.'));
+    if (adding) body.appendChild(newCategoryBox());
+    if (!groups.length) {
+      body.appendChild(emptyState('expenses', 'No categories yet. Tap + to make your first one — Entertainment, Bills, Allowance to family — then add what you pay into it.', true));
       return;
     }
+    const grand = groups.reduce((n, g) => n + g.total, 0);
+    const wrap = h('div', { class: 'list' });
+    groups.forEach(g => wrap.appendChild(h('div', { class: 'cat-row', onclick: () => {
+      catFilter = g.name;
+      try { history.replaceState(null, '', catHash(g.name)); } catch (e) {}
+      render();
+    } },
+      h('div', { class: 'cat-row-main' },
+        h('div', { class: 'cat-row-top' },
+          h('span', { class: 'cat-row-name' }, g.name),
+          h('span', { class: 'cat-row-amt' }, fmtMYR(g.total))),
+        h('div', { class: 'cat-row-sub' },
+          g.items.length
+            ? (g.live + (g.live === 1 ? ' cost' : ' costs')
+               + (g.items.length - g.live ? ' · ' + (g.items.length - g.live) + ' paused' : '')
+               + (grand ? ' · ' + Math.round((g.total / grand) * 100) + '% of the month' : ''))
+            : 'Empty — tap to add the first one')),
+      h('span', { class: 'cat-row-go' }, '›'))));
+    body.appendChild(wrap);
+    if (!adding) body.appendChild(h('div', { style: { marginTop: '10px' } },
+      h('button', { class: 'btn small secondary', type: 'button', onclick: () => { adding = true; render(); } }, '＋ New category')));
+  }
+
+  /* the cost / IOU rows, shared by the category screen and the other tabs */
+  function itemRows(list, kind, hideCat) {
     const rows = h('div', { class: 'list' });
     for (const it of list) {
       const d = it.data || {};
-      let action = null;
-      if (tab === 'monthly') {
+      let action;
+      if (kind === 'monthly') {
         action = h('button', { class: 'iconbtn small', type: 'button',
           title: d.stopped ? 'Start paying this again' : 'Pause — not paying this at the moment',
           onclick: async (e) => {
@@ -4163,18 +4324,54 @@ async function renderExpensesScreen(listEl, items, sub) {
           } }, settled ? '↩' : '✓');
       }
       try {
-        const row = buildRow('expenses', it, { action });
-        if ((tab === 'monthly' && d.stopped) || d.settled) row.classList.add('cancelled-row');
+        const row = buildRow('expenses', it, { action, hideCat });
+        if ((kind === 'monthly' && d.stopped) || d.settled) row.classList.add('cancelled-row');
         rows.appendChild(row);
       } catch (err) { console.error('row render failed expenses', it.id, err); }
     }
-    body.appendChild(rows);
+    return rows;
+  }
+
+  function render() {
+    const L = lists();
+    if (tab === 'settled' && !L.settled.length) {     // the last one went back to outstanding
+      tab = 'iou';
+      try { history.replaceState(null, '', '#/cat/expenses/iou'); } catch (e) {}
+    }
+    if (catFilter && tab !== 'monthly') catFilter = null;
+    tabsEl.innerHTML = '';
+    const defs = [['summary', 'Summary'],
+     ['monthly', 'Monthly (' + L.monthly.length + ')'],
+     ['iou', 'IOU (' + L.iou.length + ')']];
+    if (L.settled.length) defs.push(['settled', 'Settled (' + L.settled.length + ')']);
+    defs.forEach(([k, label]) =>
+      tabsEl.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => {
+        tab = k; catFilter = null; adding = false; renaming = false;
+        try { history.replaceState(null, '', k === 'monthly' ? '#/cat/expenses' : '#/cat/expenses/' + k); } catch (e) {}
+        render();
+      } }, label)));
+
+    body.innerHTML = '';
+    if (tab === 'summary') { body.appendChild(summaryTab(L)); setFab(); return; }
+    if (tab === 'monthly') { catFilter ? categoryScreen(L) : monthlyTab(L); setFab(); return; }
+
+    const card = summaryCard(L);
+    if (card) body.appendChild(card);
+    if (tab === 'iou') body.appendChild(h('div', { class: 'buy-note' }, 'Money between you and other people, either way round. Tap ✓ once it is paid back.'));
+    const list = L[tab];
+    if (!list.length) {
+      body.appendChild(emptyState('expenses',
+        tab === 'iou' ? 'Nothing owed either way. Tap + and pick “Money owed”.' : 'Nothing settled yet.'));
+      setFab(); return;
+    }
+    body.appendChild(itemRows(list, tab));
+    setFab();
   }
   render();
 }
 
 /* ----- CATEGORY LIST ----- */
-async function listScreen(cat, sub) {
+async function listScreen(cat, sub, sub2) {
   // saved items / trip categories live under their parent screen, not their own
   if (cat === 'shopitem') { navigate('#/cat/shopping/items'); return; }
   if (cat === 'tripcat') { navigate('#/cat/trips/cats'); return; }
@@ -4201,7 +4398,7 @@ async function listScreen(cat, sub) {
   if (cat === 'appointments') { renderArchiveList(listEl, 'appointments', items, eventIsArchived, { distance: true, archiveLabel: 'Past', duplicateAll: true, reminderOff: true }); startLive(() => listScreen(cat, sub)); return; }
   if (cat === 'schedule') { renderScheduleScreen(listEl, items, fab, sub === 'def' ? 'schedule' : 'upcoming'); return; }
   if (cat === 'tax') { renderTaxList(listEl, items, sub); return; }
-  if (cat === 'expenses') { renderExpensesScreen(listEl, items, sub); return; }
+  if (cat === 'expenses') { renderExpensesScreen(listEl, items, sub, sub2); return; }
   if (cat === 'trips') { renderTripScreen(listEl, items, fab, sub === 'cats' ? 'cats' : 'trips'); startLive(() => listScreen(cat, sub)); return; }
   if (cat === 'shopping') { renderShoppingScreen(listEl, items, fab, sub === 'items' ? 'items' : 'lists'); return; }
 
@@ -4394,15 +4591,15 @@ function renderTaxList(listEl, items, sub) {
   draw();
 }
 
-function emptyState(cat, msg) {
+function emptyState(cat, msg, noTip) {
   return h('div', { class: 'empty' },
     h('div', { class: 'big' }, (CATS.find(c => c.key === cat) || {}).emoji),
     h('div', null, msg || 'No notes yet.'),
-    h('div', { style: { marginTop: '6px', fontSize: '13px' } }, 'Tap + to add your first one.'));
+    noTip ? null : h('div', { style: { marginTop: '6px', fontSize: '13px' } }, 'Tap + to add your first one.'));
 }
 
 function buildRow(cat, it, opts = {}) {
-  const s = summary(cat, it.data || {});
+  const s = summary(cat, it.data || {}, opts);
   const target = opts.target || ('#/view/' + cat + '/' + it.id);
   // to-do cards show a short preview of their items
   let preview = null;
@@ -6700,7 +6897,7 @@ function routeChanged() {
   if (parts[0] === 'import') return void importScreen(parts[1]);
   if (parts[0] === 'settings') return void settingsScreen();
   if (parts[0] === 'calendar') return void calendarScreen(parts[1]);
-  if (parts[0] === 'cat') return void listScreen(parts[1], parts[2]);
+  if (parts[0] === 'cat') return void listScreen(parts[1], parts[2], parts[3]);
   if (parts[0] === 'edit') return void editScreen(parts[1], parts[2]);
   if (parts[0] === 'view') return void viewScreen(parts[1], parts[2]);
   homeScreen();
@@ -6721,14 +6918,36 @@ function connectedAppsSection() {
     wrap.innerHTML = '';
     wrap.appendChild(h('div', { class: 'section-title' }, 'Connected apps'));
     wrap.appendChild(h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
-      'A pairing key lets another app of yours — MyTrip — put a trip straight onto My Schedule and keep it in step when the trip changes. Paste the key into MyTrip → Admin → MyLife Hub.'));
+      'MyTrip puts a trip straight onto My Schedule and keeps it in step, and reads back what else is on those days so it can tell you about a clash. It never changes anything else.'));
     if (conn === null) { wrap.appendChild(h('div', { class: 'spinner' })); return; }
+
+    // The way in that needs nothing pasted: MyTrip proves it is signed in as
+    // you, and Google says whether that is true. This switch is how you say
+    // no — it is the Disconnect button for a connection with no key in it.
+    const allowed = conn.allowMyTrip !== false;
+    const sw = h('button', { class: 'btn small ' + (allowed ? '' : 'secondary'), type: 'button' },
+      allowed ? '✓ MyTrip is let in' : '✕ MyTrip is shut out');
+    sw.onclick = async () => {
+      const next = !(conn.allowMyTrip !== false);
+      sw.disabled = true;
+      try { await DB.saveItem({ id: '_connect', cat: '_connect', data: Object.assign({}, conn, { allowMyTrip: next }) }); }
+      catch (e) { sw.disabled = false; toast('Could not save that'); return; }
+      conn = Object.assign({}, conn, { allowMyTrip: next });
+      toast(next ? 'MyTrip can sync again' : 'MyTrip is shut out');
+      draw();
+    };
+    wrap.appendChild(h('div', { class: 'field' }, sw,
+      h('div', { class: 'hint' }, allowed
+        ? 'Signed in to MyTrip with this same email address? Then it works — nothing to paste. Tap to shut it out.'
+        : 'MyTrip cannot sync or read, however it signs in. Tap to let it back in.')));
     if (!conn.key) {
+      wrap.appendChild(h('div', { class: 'hint', style: { margin: '14px 2px 6px' } },
+        'A pairing key is only needed for something that cannot sign in as you. MyTrip no longer needs one.'));
       wrap.appendChild(h('button', { class: 'btn secondary', type: 'button', onclick: async () => {
         const key = makeConnectKey();
-        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: { key, createdAt: Date.now() } }); }
+        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: Object.assign({}, conn, { key, createdAt: Date.now() }) }); }
         catch (e) { toast('Could not create a key'); return; }
-        conn = { key, createdAt: Date.now() };
+        conn = Object.assign({}, conn, { key, createdAt: Date.now() });
         toast('Pairing key created');
         draw();
       } }, '🔗 Create a pairing key'));
@@ -6751,15 +6970,15 @@ function connectedAppsSection() {
       h('button', { class: 'btn small secondary', type: 'button', onclick: async () => {
         if (!confirmDel('Create a new key? Any app using the old one stops syncing until you paste the new key into it.')) return;
         const key = makeConnectKey();
-        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: { key, createdAt: Date.now() } }); } catch (e) { toast('Could not replace the key'); return; }
-        conn = { key, createdAt: Date.now() };
+        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: Object.assign({}, conn, { key, createdAt: Date.now() }) }); } catch (e) { toast('Could not replace the key'); return; }
+        conn = Object.assign({}, conn, { key, createdAt: Date.now() });
         toast('New key created — paste it into MyTrip');
         draw();
       } }, '↻ New key'),
       h('button', { class: 'btn small secondary', type: 'button', onclick: async () => {
-        if (!confirmDel('Disconnect? Every app using this key stops adding trips to My Schedule. Trips already on your schedule stay.')) return;
-        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: { key: '', createdAt: 0 } }); } catch (e) { toast('Could not disconnect'); return; }
-        conn = { key: '' };
+        if (!confirmDel('Clear the key? Anything using it stops syncing. MyTrip signs in as you and is not affected — use the switch above to shut that out. Trips already on your schedule stay.')) return;
+        try { await DB.saveItem({ id: '_connect', cat: '_connect', data: Object.assign({}, conn, { key: '', createdAt: 0 }) }); } catch (e) { toast('Could not disconnect'); return; }
+        conn = Object.assign({}, conn, { key: '', createdAt: 0 });
         toast('Disconnected');
         draw();
       } }, '✕ Disconnect')));
