@@ -1120,7 +1120,11 @@ function buildEditor(cat, data, amOwner) {
         a(varyHint);
         a(expCatField(data));
         const dayF = field('Charged on day of the month', data, 'day', { type: 'number', inputmode: 'numeric',
-          placeholder: 'e.g. 15', hint: '1–31. Orders the list the way you actually pay things, and drives the Due tab. The reminder below keeps its own date.' });
+          placeholder: 'e.g. 15',
+          hint: '1–31 — the day the money actually leaves your account. That is what puts this on the Due tab as the '
+              + 'date comes round, and what sorts the list in the order you really pay things. Leave it blank if you '
+              + 'do not know; you just will not see it coming up. The reminder below is separate — that is when you '
+              + 'want to be TOLD, which need not be the same day.' });
         a(dayF);
         a(expRemindSection(data));
         a(field('Notes', data, 'notes', { type: 'textarea' }));
@@ -2419,7 +2423,7 @@ async function renderDetail(cat, item) {
                 : 'every month · the amount changes, and no typical figure is set')
             : 'every month · ' + fmtMYR((parseFloat(data.amount) || 0) * 12) + ' a year'),
           kv('Category', data.expCat),
-          kv('Charged on', data.day ? ('day ' + data.day + ' of the month') : ''),
+          kv('Charged on', data.day ? ('day ' + data.day + ' of the month') : '— no day set, so it never shows on the Due tab'),
           kv('Status', data.stopped ? '⏸ Paused — left out of the total' : 'Being paid'),
           kv('Reminder', expRemindLabel(data)),
           kv('Notes', data.notes)));
