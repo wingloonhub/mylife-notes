@@ -411,6 +411,7 @@ const CATS = [
   { key: 'memberships', name: 'Memberships', emoji: '💳' },
   { key: 'vault', name: 'Access Vault', singular: 'Login', emoji: '🔑' },
   { key: 'tax', name: 'Tax Receipts', emoji: '💵' },
+  { key: 'expenses', name: 'Expenses', singular: 'Expense', emoji: '💸' },
   { key: 'party', name: 'Party Planner', emoji: '🎉' },
   { key: 'trips', name: 'Trip Planner', emoji: '🧳', hidden: true }, // retired — trips now live in My Schedule (Type: Trip)
   { key: 'shopping', name: 'Grocery Planner', emoji: '🛒' },
@@ -444,6 +445,7 @@ const CAT_GUIDE = {
   vault: { what: 'A password store — platform, username, password — kept behind your account password, which it asks for every time you open it.', unique: 'The only category locked behind your password on every open, with passwords masked until you reveal them.', reminders: null },
   memberships: { what: 'Keep membership cards and numbers with a photo of the card, and reorder them by priority.', unique: 'Snap the physical card and drag your most-used ones to the top.', reminders: null },
   tax: { what: 'File receipts by year and category with a photo, ready for tax time.', unique: 'Auto-organises receipts by tax year and category, so filing season is just a scroll.', reminders: null },
+  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance — and money owed between you and other people, either way round. The Monthly tab adds itself up (and tells you the year\'s worth); the IOU tab keeps a running "you owe" and "owed to you" until each one is settled.', unique: 'Standing costs and personal debts in one place, each with its own total — so you can see the monthly outgoings and who still owes whom without keeping either in your head.', reminders: null },
   party: { what: 'Plan a party — guests, budget, things to buy and games — and share it live with family by email.', unique: 'Live co-planning — everyone you invite edits the same party in real time.', reminders: null },
   trips: { what: 'Plan local or overseas trips: flights, travellers and their tickets, hotel check-in/out and a packing list. Can be shared live with your group.', unique: 'Keeps each traveller\'s ticket / boarding-pass QR in one place so it\'s ready at the airport.', reminders: 'Switched on in Settings → Trip Reminders and applied to every trip — Telegram alerts timed off departure, the return flight, and hotel check-in/out.' },
   buy: { what: 'One running list of things you need to buy — type the item, tap Add. Tick it off once you\'ve bought it, and add the shop, price or a note by tapping the item.', unique: 'Not groceries: the bigger one-off things you keep meaning to buy. Marks items Urgent or Soon and totals up roughly what the list will cost you.', reminders: null },
@@ -1075,6 +1077,33 @@ function buildEditor(cat, data, amOwner) {
       a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } }, 'Sent to your Telegram. When it\'s repeating, tap “Turn off” on the card to stop it.'));
       break;
     }
+    case 'expenses': {
+      if (data.kind == null) data.kind = 'monthly';
+      a(selectField('What is this?', data, 'kind',
+        [{ value: 'monthly', label: 'Monthly expense — something you pay every month' },
+         { value: 'iou', label: 'Money owed — between you and someone else' }],
+        () => rerenderEditor('expenses', data)));
+      if (data.kind === 'iou') {
+        if (data.dir == null) data.dir = 'owe';
+        a(selectField('Which way round?', data, 'dir',
+          [{ value: 'owe', label: 'I owe them' }, { value: 'owed', label: 'They owe me' }]));
+        a(field('Who', data, 'person', { placeholder: 'e.g. Mum' }));
+        a(field('Amount (MYR)', data, 'amount', { type: 'number', inputmode: 'decimal', step: '0.01', placeholder: 'e.g. 250' }));
+        a(field('What for', data, 'what', { placeholder: 'e.g. Concert tickets' }));
+        a(field('Pay back by (optional)', data, 'due', { type: 'date' }));
+        a(field('Notes', data, 'notes', { type: 'textarea' }));
+        a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } }, 'It stays on the IOU list, counted either way, until you tap ✓ to settle it.'));
+      } else {
+        a(field('What for', data, 'title', { placeholder: 'e.g. Netflix' }));
+        a(field('Amount a month (MYR)', data, 'amount', { type: 'number', inputmode: 'decimal', step: '0.01', placeholder: 'e.g. 54.90' }));
+        if (data.expCat == null) data.expCat = 'Subscription';
+        a(selectField('Category', data, 'expCat', EXP_CATS.map(c => ({ value: c, label: c }))));
+        a(field('Charged on day of the month (optional)', data, 'day', { type: 'number', inputmode: 'numeric',
+          placeholder: 'e.g. 15', hint: '1–31. Only used to put the list in the order you actually pay things.' }));
+        a(field('Notes', data, 'notes', { type: 'textarea' }));
+      }
+      break;
+    }
     case 'workout': {
       if (data.weekday == null) data.weekday = '1';
       a(selectField('Day of the week', data, 'weekday', [1, 2, 3, 4, 5, 6, 0].map(i => ({ value: String(i), label: DOW[i] }))));
@@ -1217,6 +1246,9 @@ function buildEditor(cat, data, amOwner) {
           () => rerenderEditor('mysched', data)));
         if (data.repeatMode === 'until') a(field('End date', data, 'until', { type: 'date', hint: 'The schedule (and its reminders) stop after this date.' }));
         if (data.repeatMode === 'count') a(field('Number of occurrences', data, 'count', { type: 'number', inputmode: 'numeric', placeholder: 'e.g. 10' }));
+        a(h('div', { class: 'section-title' }, 'Breaks'));
+        a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } }, 'School holidays, a teacher away, anything that stops it for a while. Nothing happens between these dates — no card, no calendar entry, no reminders — and it picks up again by itself the day after.'));
+        a(breaksEditor(data));
       }
       a(h('div', { class: 'section-title' }, 'Reminder settings'));
       if (data.remWhen == null) data.remWhen = 'start';
@@ -1642,6 +1674,35 @@ function todoItemsEditor(data) {
           h('input', { type: 'date', value: it.eta || '', oninput: e => it.eta = e.target.value }))));
     });
     wrap.appendChild(h('button', { class: 'btn ghost', type: 'button', onclick: () => { data.items.push({ name: '', checked: false, eta: '' }); draw(); } }, '+ Add item'));
+  }
+  draw();
+  return wrap;
+}
+
+/* Breaks for a recurring card: the stretches when it is not happening. */
+function breaksEditor(data) {
+  if (!Array.isArray(data.breaks)) data.breaks = [];
+  const wrap = h('div');
+  function draw() {
+    wrap.innerHTML = '';
+    data.breaks.forEach((b, i) => {
+      const bad = b.from && b.to && b.to < b.from;
+      wrap.appendChild(h('div', { class: 'sub-item' },
+        h('div', { class: 'sub-head' },
+          h('div', { class: 'grow', style: { fontWeight: '600', fontSize: '14px' } }, 'Break ' + (i + 1)),
+          h('button', { class: 'del-x', type: 'button', onclick: () => { data.breaks.splice(i, 1); draw(); } }, '✕')),
+        h('div', { class: 'row2', style: { marginTop: '8px' } },
+          h('div', { class: 'field' }, h('label', { style: { fontSize: '12px' } }, 'From'),
+            h('input', { type: 'date', value: b.from || '', oninput: e => { b.from = e.target.value; draw(); } })),
+          h('div', { class: 'field' }, h('label', { style: { fontSize: '12px' } }, 'To (last day off)'),
+            h('input', { type: 'date', value: b.to || '', oninput: e => { b.to = e.target.value; draw(); } }))),
+        bad ? h('div', { class: 'hint', style: { color: 'var(--danger, #ff8a8a)', margin: '0 0 6px' } }, '⚠ The last day off is before the first — this break is ignored until you fix it.') : null,
+        h('div', { class: 'field', style: { margin: 0 } },
+          h('label', { style: { fontSize: '12px' } }, 'Why (optional)'),
+          h('input', { placeholder: 'e.g. School holidays', value: b.why || '', oninput: e => b.why = e.target.value }))));
+    });
+    wrap.appendChild(h('button', { class: 'btn ghost', type: 'button',
+      onclick: () => { data.breaks.push({ from: '', to: '', why: '' }); draw(); } }, '+ Add a break'));
   }
   draw();
   return wrap;
@@ -2308,7 +2369,39 @@ async function renderDetail(cat, item) {
         isTrip && data.endDate ? kv('Check-out', fmtDate(data.endDate) + (data.end ? ', ' + fmtHM(data.end) : '')) : null,
         n ? kv('Next', fmtDate(localDateStr(n))) : null,
         kv('Location', data.location), kv('Notes', data.notes)));
+      const brs = data.schedType === 'recur' ? myschedBreaks(data) : [];
+      if (brs.length) {
+        const now = myschedBreakNow(data);
+        a(h('div', { class: 'detail-card' },
+          h('div', { class: 'section-title' }, 'Breaks — not happening'),
+          ...brs.slice().sort((x, y) => x.from.localeCompare(y.from)).map(b =>
+            kv((b.why || 'Break') + (b === now ? ' · on now' : ''),
+               fmtDate(b.from) + ' – ' + fmtDate(b.to)))));
+      }
       if (data.map || data.location) a(mapCard(item));
+      break;
+    }
+    case 'expenses': {
+      if (data.kind === 'iou') {
+        const owed = data.dir === 'owed';
+        a(h('div', { class: 'detail-card' },
+          h('h3', null, data.person || 'Someone'),
+          h('div', { class: 'big-total', style: { color: owed ? 'var(--green, #3ec98a)' : '#ff8a8a' } }, fmtMYR(data.amount)),
+          h('div', { class: 'big-total-sub' }, owed ? 'they owe you' : 'you owe them'),
+          kv('What for', data.what),
+          kv('Pay back by', data.due && fmtDate(data.due)),
+          kv('Status', data.settled ? '✓ Settled' : 'Outstanding'),
+          kv('Notes', data.notes)));
+      } else {
+        a(h('div', { class: 'detail-card' },
+          h('h3', null, data.title || 'Expense'),
+          h('div', { class: 'big-total' }, fmtMYR(data.amount)),
+          h('div', { class: 'big-total-sub' }, 'every month · ' + fmtMYR((parseFloat(data.amount) || 0) * 12) + ' a year'),
+          kv('Category', data.expCat),
+          kv('Charged on', data.day ? ('day ' + data.day + ' of the month') : ''),
+          kv('Status', data.stopped ? '⏸ Paused — left out of the total' : 'Being paid'),
+          kv('Notes', data.notes)));
+      }
       break;
     }
     case 'events':
@@ -2428,12 +2521,25 @@ function summary(cat, data) {
     case 'mysched': {
       if (data.schedType === 'recur') {
         const n = myschedNextOccur(data);
-        return { title: data.title || 'Schedule', meta: ['🔁 ' + myschedFreqLabel(data) + (data.time ? ' · ' + fmtHM(data.time) : ''), n ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
+        const br = myschedBreakNow(data);
+        return { title: data.title || 'Schedule', meta: ['🔁 ' + myschedFreqLabel(data) + (data.time ? ' · ' + fmtHM(data.time) : ''),
+          br ? '⏸ On a break until ' + fmtDate(br.to) : '', n ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
       }
       if (data.cardType === 'trip') {
         return { title: data.title || 'Trip', meta: ['🧳 In ' + fmtDT(data.when), data.endDate ? 'Out ' + fmtDate(data.endDate) + (data.end ? ', ' + fmtHM(data.end) : '') : '', data.location].filter(Boolean).join(' · ') };
       }
       return { title: data.title || 'Schedule', meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
+    }
+    case 'expenses': {
+      if (data.kind === 'iou') {
+        const owed = data.dir === 'owed';
+        return { title: data.person || 'Someone',
+          meta: [(owed ? 'owes you ' : 'you owe ') + fmtMYR(data.amount), data.what,
+                 data.due && ('by ' + fmtDate(data.due)), data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
+      }
+      return { title: data.title || 'Expense',
+        meta: [fmtMYR(data.amount) + ' a month', data.expCat, data.day ? ('day ' + data.day) : '',
+               data.stopped ? '⏸ paused' : ''].filter(Boolean).join(' · ') };
     }
     case 'events': return { title: data.title || 'Event', meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
     case 'appointments': return { title: data.title || 'Appointment', meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
@@ -3335,6 +3441,12 @@ function homeCount(cat, items) {
     case 'vault': return plural(items.length, 'saved login');
     case 'memberships': return plural(items.length, 'membership');
     case 'tax': { const y = String(new Date().getFullYear()); return plural(items.filter(it => String(d(it).year || '') === y).length, 'receipt') + ' (' + y + ')'; }
+    case 'expenses': {
+      const n = v => { const x = parseFloat(v); return isNaN(x) ? 0 : x; };
+      const month = items.filter(it => d(it).kind !== 'iou' && !d(it).stopped).reduce((t, it) => t + n(d(it).amount), 0);
+      const owe = items.filter(it => d(it).kind === 'iou' && !d(it).settled && d(it).dir !== 'owed').reduce((t, it) => t + n(d(it).amount), 0);
+      return fmtMYR(month) + ' a month' + (owe ? ' · you owe ' + fmtMYR(owe) : '');
+    }
     case 'party': return plural(items.filter(it => !partyIsArchived(it)).length, 'upcoming party', 'upcoming parties');
     case 'trips': return plural(items.filter(it => !(d(it).endDate && dayPassed(d(it).endDate))).length, 'upcoming trip');
     case 'shopping': return plural(items.reduce((n, it) => n + (d(it).items || []).filter(t => !t.checked).length, 0), 'item to buy', 'items to buy');
@@ -3458,6 +3570,7 @@ function calEntries(P, dateStr) {
     try { on = calSchedOn(c, dateStr, dt); } catch (e) {}
     if (!on) continue;
     const d = c.d, trip = d.cardType === 'trip';
+    if (d.done) continue;              // cancelled: it isn't happening, so it isn't on the calendar
     const spans = d.schedType !== 'recur' && d.endDate && d.endDate !== c.startOn;
     let hm = d.time || '', when;
     if (spans) {
@@ -3491,7 +3604,7 @@ function calEntries(P, dateStr) {
     if (!on) continue;
     const hm = remSched(d) === 'once' ? String(d.when || '').slice(11, 16) : (d.time || '');
     out.push({ kind: 'remind', hm, when: hm ? fmtHM(hm) : 'Any time',
-      title: d.title || 'Reminder', sub: remSummary(d), off: false, link: '#/view/reminder/' + it.id });
+      title: d.title || 'Reminder', sub: remSummary(d), off: false, link: '#/edit/reminder/' + it.id });
   }
   out.sort((a, b) => (a.hm || '').localeCompare(b.hm || '') || a.title.localeCompare(b.title));
   return out;
@@ -3594,6 +3707,132 @@ async function calendarScreen(sub) {
   drawDay();
 }
 
+/* ============================================================
+   EXPENSES — what goes out every month, and what is owed between
+   you and other people. Two kinds of card in one notebook:
+     kind 'monthly'  a standing cost: Netflix, rent, insurance
+     kind 'iou'      money owed, either way round, until it is settled
+   ============================================================ */
+const EXP_CATS = ['Subscription', 'Utilities', 'Rent / Mortgage', 'Insurance', 'Loan',
+                  'Phone / Internet', 'Transport', 'Childcare / Education', 'Groceries', 'Other'];
+const expKind = it => ((it.data || {}).kind === 'iou' ? 'iou' : 'monthly');
+const expAmt = it => { const n = parseFloat((it.data || {}).amount); return isNaN(n) ? 0 : n; };
+const expLive = it => !(it.data || {}).stopped;          // a paused cost is not being paid
+const expOpen = it => !(it.data || {}).settled;          // an IOU still outstanding
+
+async function renderExpensesScreen(listEl, items, sub) {
+  let tab = (sub === 'iou' || sub === 'settled') ? sub : 'monthly';
+  const tabsEl = h('div', { class: 'tabs' });
+  const body = h('div');
+  listEl.appendChild(tabsEl); listEl.appendChild(body);
+
+  const lists = () => {
+    const ious = items.filter(it => expKind(it) === 'iou');
+    return {
+      monthly: items.filter(it => expKind(it) === 'monthly')
+        .sort((a, b) => {                                 // by billing day, then name
+          const da = parseInt((a.data || {}).day, 10) || 99, dbb = parseInt((b.data || {}).day, 10) || 99;
+          return da - dbb || String((a.data || {}).title || '').localeCompare(String((b.data || {}).title || ''));
+        }),
+      iou: ious.filter(expOpen).sort((a, b) => String((a.data || {}).due || '9999').localeCompare(String((b.data || {}).due || '9999'))),
+      settled: ious.filter(it => !expOpen(it))
+    };
+  };
+
+  function monthlyTotals(list) {
+    const live = list.filter(expLive);
+    const byCat = {};
+    live.forEach(it => { const c = (it.data || {}).expCat || 'Other'; byCat[c] = (byCat[c] || 0) + expAmt(it); });
+    return { total: live.reduce((n, it) => n + expAmt(it), 0), count: live.length, byCat, paused: list.length - live.length };
+  }
+
+  function summaryCard(L) {
+    if (tab === 'monthly') {
+      const t = monthlyTotals(L.monthly);
+      if (!L.monthly.length) return null;
+      const card = h('div', { class: 'detail-card' },
+        h('div', { class: 'big-total' }, fmtMYR(t.total)),
+        h('div', { class: 'big-total-sub' }, 'every month · ' + (t.count + (t.count === 1 ? ' cost' : ' costs')) + (t.paused ? ' · ' + t.paused + ' paused' : '')));
+      Object.keys(t.byCat).sort((a, b) => t.byCat[b] - t.byCat[a]).forEach(c =>
+        card.appendChild(h('div', { class: 'kv' }, h('span', { class: 'k' }, c), h('span', { class: 'v' }, fmtMYR(t.byCat[c])))));
+      card.appendChild(h('div', { class: 'hint', style: { marginTop: '10px' } }, 'A year of this is ' + fmtMYR(t.total * 12) + '.'));
+      return card;
+    }
+    const open = L.iou;
+    if (!open.length && tab === 'iou') return null;
+    const owe = open.filter(it => (it.data || {}).dir !== 'owed').reduce((n, it) => n + expAmt(it), 0);
+    const owed = open.filter(it => (it.data || {}).dir === 'owed').reduce((n, it) => n + expAmt(it), 0);
+    if (tab === 'settled') return null;
+    return h('div', { class: 'detail-card' },
+      h('div', { class: 'kv' }, h('span', { class: 'k' }, 'You owe'), h('span', { class: 'v', style: { color: '#ff8a8a' } }, fmtMYR(owe))),
+      h('div', { class: 'kv' }, h('span', { class: 'k' }, 'Owed to you'), h('span', { class: 'v', style: { color: 'var(--green, #3ec98a)' } }, fmtMYR(owed))),
+      h('div', { class: 'kv' }, h('span', { class: 'k' }, owe > owed ? 'Down overall' : 'Up overall'),
+        h('span', { class: 'v' }, fmtMYR(Math.abs(owed - owe)))));
+  }
+
+  function render() {
+    const L = lists();
+    tabsEl.innerHTML = '';
+    [['monthly', 'Monthly (' + L.monthly.length + ')'],
+     ['iou', 'IOU (' + L.iou.length + ')'],
+     ['settled', 'Settled (' + L.settled.length + ')']].forEach(([k, label]) =>
+      tabsEl.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => {
+        tab = k;
+        try { history.replaceState(null, '', k === 'monthly' ? '#/cat/expenses' : '#/cat/expenses/' + k); } catch (e) {}
+        render();
+      } }, label)));
+
+    body.innerHTML = '';
+    const card = summaryCard(L);
+    if (card) body.appendChild(card);
+    if (tab === 'iou') body.appendChild(h('div', { class: 'buy-note' }, 'Money between you and other people, either way round. Tap ✓ once it is paid back.'));
+
+    const list = L[tab];
+    if (!list.length) {
+      body.appendChild(emptyState('expenses',
+        tab === 'monthly' ? 'No monthly costs yet. Tap + to add one — Netflix, rent, insurance…'
+          : tab === 'iou' ? 'Nothing owed either way. Tap + and pick “Money owed”.'
+          : 'Nothing settled yet.'));
+      return;
+    }
+    const rows = h('div', { class: 'list' });
+    for (const it of list) {
+      const d = it.data || {};
+      let action = null;
+      if (tab === 'monthly') {
+        action = h('button', { class: 'iconbtn small', type: 'button',
+          title: d.stopped ? 'Start paying this again' : 'Pause — not paying this at the moment',
+          onclick: async (e) => {
+            e.stopPropagation();
+            d.stopped = !d.stopped;
+            try { await DB.saveItem(it); } catch (x) {}
+            toast(d.stopped ? 'Paused — left out of the monthly total' : 'Back in the monthly total');
+            render();
+          } }, d.stopped ? '▶' : '⏸');
+      } else {
+        const settled = !!d.settled;
+        action = h('button', { class: 'iconbtn small', type: 'button',
+          title: settled ? 'Put it back as outstanding' : 'Mark it settled',
+          onclick: async (e) => {
+            e.stopPropagation();
+            d.settled = !d.settled;
+            d.settledAt = d.settled ? Date.now() : 0;
+            try { await DB.saveItem(it); } catch (x) {}
+            toast(d.settled ? 'Settled' : 'Back on the IOU list');
+            render();
+          } }, settled ? '↩' : '✓');
+      }
+      try {
+        const row = buildRow('expenses', it, { action });
+        if ((tab === 'monthly' && d.stopped) || d.settled) row.classList.add('cancelled-row');
+        rows.appendChild(row);
+      } catch (err) { console.error('row render failed expenses', it.id, err); }
+    }
+    body.appendChild(rows);
+  }
+  render();
+}
+
 /* ----- CATEGORY LIST ----- */
 async function listScreen(cat, sub) {
   // saved items / trip categories live under their parent screen, not their own
@@ -3622,6 +3861,7 @@ async function listScreen(cat, sub) {
   if (cat === 'appointments') { renderArchiveList(listEl, 'appointments', items, eventIsArchived, { distance: true, archiveLabel: 'Past', duplicateAll: true, reminderOff: true }); startLive(() => listScreen(cat, sub)); return; }
   if (cat === 'schedule') { renderScheduleScreen(listEl, items, fab, sub === 'def' ? 'schedule' : 'upcoming'); return; }
   if (cat === 'tax') { renderTaxList(listEl, items, sub); return; }
+  if (cat === 'expenses') { renderExpensesScreen(listEl, items, sub); return; }
   if (cat === 'trips') { renderTripScreen(listEl, items, fab, sub === 'cats' ? 'cats' : 'trips'); startLive(() => listScreen(cat, sub)); return; }
   if (cat === 'shopping') { renderShoppingScreen(listEl, items, fab, sub === 'items' ? 'items' : 'lists'); return; }
 
@@ -3952,11 +4192,28 @@ function myschedFreq(d) {
   if (d.repeatSel === 'custom') return { days: 'daily', weeks: 'weekly', months: 'monthly', years: 'yearly' }[d.customUnit] || 'weekly';
   return d.repeatSel || d.freq || 'weekly';
 }
+/* Breaks: stretches when a recurring card simply isn't happening — a school
+   holiday, a teacher away, a gym shut for a month. The series keeps its shape
+   and picks up again by itself the day after. Stored as
+   d.breaks = [{ from: 'YYYY-MM-DD', to: 'YYYY-MM-DD', why: '' }]. */
+function myschedBreaks(d) {
+  return (Array.isArray(d.breaks) ? d.breaks : [])
+    .filter(b => b && b.from && b.to && b.to >= b.from);
+}
+function myschedOnBreak(d, dateStr) {
+  return myschedBreaks(d).some(b => dateStr >= b.from && dateStr <= b.to);
+}
+/* the break covering today, if there is one — for the "paused" note on a card */
+function myschedBreakNow(d) {
+  const today = localDateStr(new Date());
+  return myschedBreaks(d).find(b => today >= b.from && today <= b.to) || null;
+}
 /* does the series occur on this local calendar date? (ignores until/count caps) */
 function myschedOccursOn(d, dt) {
   const anchor = d.startDate ? new Date(d.startDate + 'T00:00') : null;
   const day0 = new Date(dt); day0.setHours(0, 0, 0, 0);
   if (anchor && day0 < anchor) return false;
+  if (myschedOnBreak(d, localDateStr(day0))) return false;   // on a break — nothing happens, and it resumes after
   const iv = Math.max(1, parseInt(d.interval, 10) || 1);
   const freq = myschedFreq(d);
   if (freq === 'daily') {
@@ -5557,6 +5814,7 @@ async function editScreen(cat, id) {
     if (cat === 'carpark') return !!(data.lot || (data.images || []).length || data.when);
     if (cat === 'exercise') return !!(data.name && data.name.trim());
     if (cat === 'vault') return !!(data.platform || data.username || data.password);
+    if (cat === 'expenses') return !!(data.kind === 'iou' ? data.person : data.title); // an IOU is named after the person
     if (isQuick) return !!(data.title || (data.bodyHtml || '').replace(/<[^>]+>/g, '').trim() || (data.strokes && data.strokes.length));
     return !!data.title;
   };

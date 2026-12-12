@@ -397,9 +397,17 @@ function msFreq(d) {
   if (d.repeatSel === 'custom') return { days: 'daily', weeks: 'weekly', months: 'monthly', years: 'yearly' }[d.customUnit] || 'weekly';
   return d.repeatSel || d.freq || 'weekly';
 }
+/* Breaks: stretches when a recurring card isn't happening (school holidays and
+   the like). Must match the app's myschedOnBreak exactly, or a card the app
+   shows as paused would still be sending reminders. */
+function msOnBreak(d, dateStr) {
+  return (Array.isArray(d.breaks) ? d.breaks : [])
+    .some(b => b && b.from && b.to && b.to >= b.from && dateStr >= b.from && dateStr <= b.to);
+}
 function msOccursOn(d, dayMs) { // dayMs = UTC ms at local midnight of the date in question
   const anchorMs = d.startDate ? Date.UTC(+d.startDate.slice(0, 4), +d.startDate.slice(5, 7) - 1, +d.startDate.slice(8, 10)) : null;
   if (anchorMs != null && dayMs < anchorMs) return false;
+  if (msOnBreak(d, msDateStr(dayMs))) return false;   // on a break — no reminders until it resumes
   const iv = Math.max(1, parseInt(d.interval, 10) || 1);
   const freq = msFreq(d);
   const dt = new Date(dayMs);
