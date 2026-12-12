@@ -2418,6 +2418,7 @@ async function renderDetail(cat, item) {
           kv('Category', data.expCat),
           kv('Status', data.stopped ? '⏸ Paused — left out of the total' : 'Being paid'),
           kv('Reminder', expRemindLabel(data)),
+          kv('Next', expNextTxt(data)),
           kv('Notes', data.notes)));
         const off = expTurnOff(item, () => renderDetail(cat, item));
         if (off) a(off);
@@ -2555,15 +2556,15 @@ function summary(cat, data, opts = {}) {
         const owed = data.dir === 'owed';
         const total = parseFloat(data.amount) || 0, left = expLeft(data), paid = total - left;
         return { title: (expNagging(data, Date.now()) ? '🔔 ' : '') + (data.person || 'Someone'),
-          meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(expRem(data).freq) : '',
-                 (owed ? 'owes you ' : 'you owe ') + fmtMYR(left),
+          meta2: expNextTxt(data, true),
+          meta: [(owed ? 'owes you ' : 'you owe ') + fmtMYR(left),
                  (paid > 0 && left > 0) ? ('paid ' + fmtMYR(paid) + ' of ' + fmtMYR(total)) : '',
                  data.what, (opts.hideDue || !data.due) ? '' : ('by ' + fmtDate(data.due)),
                  data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
       }
       return { title: (expNagging(data, Date.now()) ? '🔔 ' : '') + (data.title || 'Expense'),
-        meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(expRem(data).freq) : '',
-               data.varies
+        meta2: expNextTxt(data, true),
+        meta: [data.varies
                  ? (expHasAmt({ data: data }) ? '↕ around ' + fmtMYR(data.amount) + ' a month' : '↕ varies — no figure yet')
                  : fmtMYR(data.amount) + ' a month',
                opts.hideCat ? '' : data.expCat,
@@ -3914,6 +3915,17 @@ const expNagTxt = f => ({ '30m': 'every 30 min until off', '1h': 'every hour unt
    no second copy of the rules here to drift out of step. */
 function expOccur(d, now) { return remOccur(expRem(d), now); }
 function expNagging(d, now) { return !!(d.remind && remNagging(expRem(d), now)); }
+/* "Next: Fri 1 Jan, 09:00 · every 4 hours until off" — worded by the very
+   helpers the Reminder category's cards use, so the two always read alike. */
+function expNextTxt(d, withLabel) {
+  if (!d.remind) return '';
+  const now = Date.now();
+  const f = expRem(d).freq;
+  if (expNagging(d, now)) return '🔔 Reminding now — ' + remFreqTxt(f);
+  const { next } = expOccur(d, now);
+  if (!next) return '';
+  return (withLabel ? 'Next: ' : '') + fmtMs(next) + (f !== 'once' ? ' · ' + remFreqTxt(f) : '');
+}
 /* the ⏹ Turn off control, shown on a card only while it is actually going off */
 function expTurnOff(item, after) {
   const d = item.data || {};
@@ -4155,6 +4167,7 @@ function iouView(item) {
       kv('Pay back by', d.due && fmtDate(d.due)),
       kv('Status', d.settled ? '✓ Settled' : 'Outstanding'),
       kv('Reminder', expRemindLabel(d)),
+      kv('Next', expNextTxt(d)),
       kv('Notes', d.notes));
     host.appendChild(head);
     const off = expTurnOff(item, draw);
@@ -4916,6 +4929,7 @@ function buildRow(cat, it, opts = {}) {
     h('div', { class: 'main' },
       h('div', { class: 'title' }, s.fav ? h('span', { class: 'fav-star' }, '★ ') : null, s.title),
       s.meta ? h('div', { class: 'meta' }, s.meta) : null,
+      s.meta2 ? h('div', { class: 'meta' }, s.meta2) : null,
       sharedBadge,
       preview),
     opts.action || h('div', { class: 'chev' }, '›'));
