@@ -1099,7 +1099,25 @@ function buildEditor(cat, data, amOwner) {
         a(field('Notes', data, 'notes', { type: 'textarea' }));
       } else {
         a(field('What for', data, 'title', { placeholder: 'e.g. Netflix' }));
-        a(field('Amount a month (MYR)', data, 'amount', { type: 'number', inputmode: 'decimal', step: '0.01', placeholder: 'e.g. 54.90' }));
+        const amtF = field(data.varies ? 'Typical amount a month (MYR, optional)' : 'Amount a month (MYR)',
+          data, 'amount', { type: 'number', inputmode: 'decimal', step: '0.01', placeholder: 'e.g. 54.90' });
+        a(amtF);
+        const varyHint = h('div', { class: 'hint', style: { margin: '2px 2px 10px' } });
+        const varyLbl = () => (data.varies ? '✓ ' : '') + '↕ Amount varies each month';
+        const varyBtn = h('button', { class: 'btn small ' + (data.varies ? '' : 'secondary'), type: 'button' }, varyLbl());
+        const paintVary = () => {
+          varyBtn.className = 'btn small ' + (data.varies ? '' : 'secondary');
+          varyBtn.textContent = varyLbl();
+          const lab = amtF.querySelector('label');
+          if (lab) lab.textContent = data.varies ? 'Typical amount a month (MYR, optional)' : 'Amount a month (MYR)';
+          varyHint.textContent = data.varies
+            ? 'For electricity, water, a phone bill — anything you cannot put a figure on. Leave the amount blank if you have no idea, or put a typical one in and it will be treated as a guess: totals built from it show a ≈ and say how many have no figure.'
+            : 'Tick this for a bill that is different every month.';
+        };
+        varyBtn.onclick = () => { data.varies = !data.varies; paintVary(); };
+        paintVary();
+        a(h('div', { class: 'field' }, varyBtn));
+        a(varyHint);
         a(expCatField(data));
         const dayF = field('Charged on day of the month', data, 'day', { type: 'number', inputmode: 'numeric',
           placeholder: 'e.g. 15', hint: '1–31. Puts the list in the order you actually pay things, and is what a reminder counts down to.' });
@@ -2392,8 +2410,14 @@ async function renderDetail(cat, item) {
       } else {
         a(h('div', { class: 'detail-card' },
           h('h3', null, data.title || 'Expense'),
-          h('div', { class: 'big-total' }, fmtMYR(data.amount)),
-          h('div', { class: 'big-total-sub' }, 'every month · ' + fmtMYR((parseFloat(data.amount) || 0) * 12) + ' a year'),
+          h('div', { class: 'big-total' }, data.varies
+            ? (expHasAmt({ data: data }) ? '≈ ' + fmtMYR(data.amount) : 'Varies')
+            : fmtMYR(data.amount)),
+          h('div', { class: 'big-total-sub' }, data.varies
+            ? (expHasAmt({ data: data })
+                ? 'every month, give or take · a typical month is ≈ ' + fmtMYR((parseFloat(data.amount) || 0) * 12) + ' a year'
+                : 'every month · the amount changes, and no typical figure is set')
+            : 'every month · ' + fmtMYR((parseFloat(data.amount) || 0) * 12) + ' a year'),
           kv('Category', data.expCat),
           kv('Charged on', data.day ? ('day ' + data.day + ' of the month') : ''),
           kv('Status', data.stopped ? '⏸ Paused — left out of the total' : 'Being paid'),
@@ -2543,7 +2567,10 @@ function summary(cat, data, opts = {}) {
       }
       return { title: (expNagging(data, Date.now()) ? '🔔 ' : '') + (data.title || 'Expense'),
         meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(data.remindFreq) : '',
-               fmtMYR(data.amount) + ' a month', opts.hideCat ? '' : data.expCat,
+               data.varies
+                 ? (expHasAmt({ data: data }) ? '↕ around ' + fmtMYR(data.amount) + ' a month' : '↕ varies — no figure yet')
+                 : fmtMYR(data.amount) + ' a month',
+               opts.hideCat ? '' : data.expCat,
                (opts.hideDue || !data.day) ? '' : ('day ' + data.day),
                data.stopped ? '⏸ paused' : ''].filter(Boolean).join(' · ') };
     }
@@ -3994,7 +4021,8 @@ function expRemindSection(data, dateField) {
     inner.innerHTML = '';
     inner.appendChild(dateLine);
     paintDate();
-    inner.appendChild(selectField('When', data, 'remindLead', EXP_LEADS));
+    inner.appendChild(field('How many days warning', data, 'remindLead', { type: 'number', inputmode: 'numeric',
+      placeholder: 'e.g. 3', hint: 'Days before the date. 0 is on the day itself.' }));
     inner.appendChild(field('Time of day', data, 'remindTime', { type: 'time' }));
     if (data.remindFreq == null) data.remindFreq = 'once';
     inner.appendChild(selectField('How often to remind', data, 'remindFreq',
@@ -4042,6 +4070,24 @@ function expRemindSection(data, dateField) {
 }
 const expKind = it => ((it.data || {}).kind === 'iou' ? 'iou' : 'monthly');
 const expAmt = it => { const n = parseFloat((it.data || {}).amount); return isNaN(n) ? 0 : n; };
+/* Electricity, water, the phone bill — you know it lands every month, not what
+   it will say. Such a cost is tagged "varies": its amount, if you give one, is
+   a typical figure and is treated as a guess, and with no figure at all it is
+   counted as a cost but adds nothing to the money. Every total built from one
+   is shown with a ≈ so it is never mistaken for a real sum. */
+const expVaries = it => !!(it.data || {}).varies;
+const expHasAmt = it => { const d = it.data || {}; return d.amount != null && d.amount !== '' && !isNaN(parseFloat(d.amount)); };
+const expUnknown = it => expVaries(it) && !expHasAmt(it);
+function expTotals(list) {
+  const live = (list || []).filter(expLive);
+  return { total: live.reduce((n, it) => n + expAmt(it), 0),
+           count: live.length,
+           unknown: live.filter(expUnknown).length,
+           approx: live.some(expVaries),
+           paused: (list || []).length - live.length };
+}
+const expSum = t => (t.approx ? '≈ ' : '') + fmtMYR(t.total);
+const expVaryNote = t => (t.unknown ? t.unknown + ' with no figure yet' : '');
 const expLive = it => !(it.data || {}).stopped;          // a paused cost is not being paid
 const expOpen = it => !(it.data || {}).settled;          // an IOU still outstanding
 
@@ -4206,7 +4252,7 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
     const live = list.filter(expLive);
     const byCat = {};
     live.forEach(it => { const c = ((it.data || {}).expCat || '').trim() || UNCAT; byCat[c] = (byCat[c] || 0) + expAmt(it); });
-    return { total: live.reduce((n, it) => n + expAmt(it), 0), count: live.length, byCat, paused: list.length - live.length };
+    return Object.assign(expTotals(list), { byCat });
   }
 
   function summaryCard(L) {
@@ -4215,10 +4261,11 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
       if (!L.monthly.length) return null;
       // just the headline: the categories underneath already break it down
       return h('div', { class: 'detail-card' },
-        h('div', { class: 'big-total' }, fmtMYR(t.total)),
+        h('div', { class: 'big-total' }, expSum(t)),
         h('div', { class: 'big-total-sub' }, 'every month · ' + (t.count + (t.count === 1 ? ' cost' : ' costs'))
           + (t.paused ? ' · ' + t.paused + ' paused' : '')
-          + (t.total ? ' · ' + fmtMYR(t.total * 12) + ' a year' : '')));
+          + (t.total ? ' · ' + (t.approx ? '≈ ' : '') + fmtMYR(t.total * 12) + ' a year' : '')),
+        t.unknown ? h('div', { class: 'big-total-sub' }, '↕ ' + expVaryNote(t) + ', so the real figure runs higher') : null);
     }
     const open = L.iou;
     if (!open.length && tab === 'iou') return null;
@@ -4347,10 +4394,10 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
     EXP_CATS.forEach(c => g.set(c, { name: c, items: [], total: 0, live: 0 }));
     monthly.forEach(it => {
       const name = ((it.data || {}).expCat || '').trim() || UNCAT;
-      if (!g.has(name)) g.set(name, { name, items: [], total: 0, live: 0 });
+      if (!g.has(name)) g.set(name, { name, items: [], total: 0, live: 0, unknown: 0, approx: false });
       const e = g.get(name);
       e.items.push(it);
-      if (expLive(it)) { e.total += expAmt(it); e.live++; }
+      if (expLive(it)) { e.total += expAmt(it); e.live++; if (expVaries(it)) { e.approx = true; if (expUnknown(it)) e.unknown = (e.unknown || 0) + 1; } }
     });
     const all = [...g.values()].filter(e => e.name !== UNCAT || e.items.length);
     return all.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
@@ -4388,8 +4435,9 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
      to the category itself. */
   function categoryScreen(L) {
     const mine = L.monthly.filter(it => (((it.data || {}).expCat || '').trim() || UNCAT) === catFilter);
+    const t = expTotals(mine);
     const live = mine.filter(expLive);
-    const total = live.reduce((n, it) => n + expAmt(it), 0);
+    const total = t.total;
     body.appendChild(h('div', { class: 'filter-chip', onclick: () => {
       catFilter = null;
       try { history.replaceState(null, '', '#/cat/expenses'); } catch (e) {}
@@ -4397,10 +4445,11 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
     } }, '‹ All categories'));
     body.appendChild(h('div', { class: 'detail-card' },
       h('div', { class: 'section-title' }, catFilter),
-      h('div', { class: 'big-total' }, fmtMYR(total)),
+      h('div', { class: 'big-total' }, expSum(t)),
       h('div', { class: 'big-total-sub' }, 'every month · ' + (live.length + (live.length === 1 ? ' cost' : ' costs'))
         + (mine.length - live.length ? ' · ' + (mine.length - live.length) + ' paused' : '')
-        + (total ? ' · ' + fmtMYR(total * 12) + ' a year' : ''))));
+        + (total ? ' · ' + (t.approx ? '≈ ' : '') + fmtMYR(total * 12) + ' a year' : '')),
+      t.unknown ? h('div', { class: 'big-total-sub' }, '↕ ' + expVaryNote(t) + ', so the real figure runs higher') : null));
     if (!mine.length) {
       body.appendChild(emptyState('expenses', 'Nothing in ' + catFilter + ' yet. Tap + to add the first one.', true));
     } else {
@@ -4480,10 +4529,11 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
       h('div', { class: 'cat-row-main' },
         h('div', { class: 'cat-row-top' },
           h('span', { class: 'cat-row-name' }, g.name),
-          h('span', { class: 'cat-row-amt' }, fmtMYR(g.total))),
+          h('span', { class: 'cat-row-amt' }, (g.approx ? '≈ ' : '') + fmtMYR(g.total))),
         h('div', { class: 'cat-row-sub' },
           g.items.length
             ? (g.live + (g.live === 1 ? ' cost' : ' costs')
+               + (g.unknown ? ' · ' + g.unknown + ' varies' : '')
                + (g.items.length - g.live ? ' · ' + (g.items.length - g.live) + ' paused' : '')
                + (grand ? ' · ' + Math.round((g.total / grand) * 100) + '% of the month' : ''))
             : 'Empty — tap to add the first one')),

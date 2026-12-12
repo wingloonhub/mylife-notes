@@ -828,9 +828,14 @@ async function processUser(u, apiKey, project, offMin, now, debug, tgtest, wcMat
       } else if (d.expCat) m += `\n${d.expCat}`;
       return m;
     };
+    // a cost tagged as varying has no figure worth quoting, or only a typical one
+    const hasAmt = d.amount != null && d.amount !== '' && !isNaN(parseFloat(d.amount));
+    const amtTxt = d.varies ? (hasAmt ? 'around ' + expFmt(amt) : 'the amount varies, so check it') : expFmt(amt);
     const dueMsg = n => iou
       ? `💸 ${owed ? who + ' owes you' : 'You owe ' + who} ${expFmt(left)} — due ${dueLine(n)} (${fmtDateOnly(target)}).${tail()}`
-      : `💸 ${d.title || 'A monthly cost'} — ${expFmt(amt)} goes out ${dueLine(n)} (${fmtDateOnly(target)}).${tail()}`;
+      : (d.varies && !hasAmt
+          ? `💸 ${d.title || 'A monthly cost'} goes out ${dueLine(n)} (${fmtDateOnly(target)}) — ${amtTxt}.${tail()}`
+          : `💸 ${d.title || 'A monthly cost'} — ${amtTxt} goes out ${dueLine(n)} (${fmtDateOnly(target)}).${tail()}`);
 
     // ---- on the day, repeating until turned off ----
     if (interval && days === 0) {
