@@ -5166,6 +5166,24 @@ function myschedIsArchived(it) {
   if (d.endDate) return localDateStr(new Date()) > d.endDate; // multi-day (trips): stays until check-out passes
   return eventIsArchived(it);
 }
+/* When does this card next happen, as local ms? Recurring cards ask the
+   series (which already steps over breaks and skipped days); one-off cards
+   use their own date. null when there is nothing left to come. */
+function myschedNextMs(it) {
+  const d = it.data || {};
+  if (d.schedType === 'recur') { const n = myschedNextOccur(d); return n ? n.getTime() : null; }
+  const t = new Date(d.when || (d.startDate ? d.startDate + 'T00:00' : ''));
+  return isNaN(t) ? null : t.getTime();
+}
+/* How far ahead Upcoming looks. Anything beyond waits under Later. */
+const MYSCHED_SOON_DAYS = 14;
+function myschedIsSoon(it) {
+  const ms = myschedNextMs(it);
+  if (ms == null) return true;              // no date to judge by — keep it in sight
+  const edge = new Date(); edge.setHours(0, 0, 0, 0);
+  edge.setDate(edge.getDate() + MYSCHED_SOON_DAYS);
+  return ms < edge.getTime();
+}
 /* One-time migration: fold existing Events, Appointments and Weekly Schedules into My Schedule.
    Events/appointments → one-time cards (fields carried verbatim). Each weekly-schedule session →
    a recurring-weekly card (title, place, times and all three reminders preserved). Originals are
@@ -5243,7 +5261,7 @@ async function renderMySchedScreen(listEl, items, sub) {
     const t = new Date(d.when || '').getTime(); return isNaN(t) ? Infinity : t;
   };
   items.sort((a, b) => nextMs(a) - nextMs(b));
-  let tab = (sub === 'schedule' || sub === 'past' || sub === 'cancelled') ? sub : 'upcoming';
+  let tab = (sub === 'schedule' || sub === 'past' || sub === 'cancelled' || sub === 'later') ? sub : 'upcoming';
   const tabsEl = h('div', { class: 'tabs' });
   const note = h('div');
   const body = h('div', { class: 'list' });
@@ -5252,10 +5270,17 @@ async function renderMySchedScreen(listEl, items, sub) {
   /* Cancelling a card (🔕) keeps every detail but steps it out of the way: it leaves Upcoming and
      Schedule and waits under Cancelled until you tap 🔔 to put it back. */
   const off = it => !!(it.data && it.data.done);
+  /* A break means it is not happening for a while, so it has no business under
+     Upcoming — it would sit there claiming a date that is weeks off while the
+     row itself says it is paused. It stays under Schedule, where the recurring
+     set-up lives, and comes back on its own the day the break ends. */
+  const paused = it => { const d = it.data || {}; return d.schedType === 'recur' && !!myschedBreakNow(d); };
   const lists = () => {
     const live = items.filter(it => !myschedIsArchived(it));
     return {
-      upcoming: live.filter(it => !off(it)),                       // only what is actually still on
+      upcoming: live.filter(it => !off(it) && !paused(it) && myschedIsSoon(it)),
+      later: live.filter(it => !off(it) && !paused(it) && !myschedIsSoon(it)),
+      paused: live.filter(it => !off(it) && paused(it)),
       schedule: items.filter(it => (it.data || {}).schedType === 'recur' && !off(it)), // manage the recurring set-up
       cancelled: live.filter(off),
       past: items.filter(myschedIsArchived)
@@ -5263,11 +5288,16 @@ async function renderMySchedScreen(listEl, items, sub) {
   };
   function render() {
     const L = lists();
+    if (tab === 'later' && !L.later.length) {        // the last one came within range
+      tab = 'upcoming';
+      try { history.replaceState(null, '', '#/cat/mysched'); } catch (e) {}
+    }
     if (tab === 'cancelled' && !L.cancelled.length) { // the last one was put back
       tab = 'upcoming';
       try { history.replaceState(null, '', '#/cat/mysched'); } catch (e) {}
     }
     const defs = [['upcoming', 'Upcoming (' + L.upcoming.length + ')'], ['schedule', 'Schedule (' + L.schedule.length + ')']];
+    if (L.later.length) defs.push(['later', 'Later (' + L.later.length + ')']);                   // beyond the 14 days
     if (L.cancelled.length) defs.push(['cancelled', 'Cancelled (' + L.cancelled.length + ')']); // shown only when something is in it
     defs.push(['past', 'Past (' + L.past.length + ')']);
     tabsEl.innerHTML = '';
@@ -5279,11 +5309,21 @@ async function renderMySchedScreen(listEl, items, sub) {
       } }, label)));
     note.innerHTML = '';
     if (tab === 'cancelled') note.appendChild(h('div', { class: 'buy-note' }, 'Reminders are off for these. Tap 🔔 to put one back on Upcoming.'));
+    if (tab === 'later') note.appendChild(h('div', { class: 'buy-note' },
+      'More than ' + MYSCHED_SOON_DAYS + ' days away. These move to Upcoming by themselves as they get close.'));
+    if (tab === 'upcoming') {
+      const bits = ['The next ' + MYSCHED_SOON_DAYS + ' days.'];
+      if (L.later.length) bits.push(L.later.length + ' further out ' + (L.later.length === 1 ? 'is' : 'are') + ' under Later.');
+      if (L.paused.length) bits.push(L.paused.length + ' on a break ' + (L.paused.length === 1 ? 'is' : 'are') + ' under Schedule until it is over: '
+        + L.paused.map(it => (it.data || {}).title || 'Untitled').join(', ') + '.');
+      note.appendChild(h('div', { class: 'buy-note' }, bits.join(' ')));
+    }
     body.innerHTML = '';
     const list = L[tab];
     if (!list.length) {
-      body.appendChild(emptyState('mysched', tab === 'upcoming' ? 'Nothing coming up. Tap + to add one.'
+      body.appendChild(emptyState('mysched', tab === 'upcoming' ? ('Nothing in the next ' + MYSCHED_SOON_DAYS + ' days.' + (L.later.length ? ' Check Later.' : ' Tap + to add one.'))
         : tab === 'schedule' ? 'No recurring schedules yet. Tap + and pick "Recurring".'
+        : tab === 'later' ? 'Nothing further out.'
         : tab === 'cancelled' ? 'Nothing cancelled.' : 'Nothing in past yet.'));
       return;
     }
