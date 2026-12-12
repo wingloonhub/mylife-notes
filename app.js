@@ -7224,11 +7224,23 @@ function makeConnectKey() {
 function connectedAppsSection() {
   const wrap = h('div');
   let conn = null;              // { key, createdAt } once loaded
+  let unread = false;           // the read itself failed — not the same thing
   const draw = () => {
     wrap.innerHTML = '';
     wrap.appendChild(h('div', { class: 'section-title' }, 'Connected apps'));
     wrap.appendChild(h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
       'MyTrip puts a trip straight onto My Schedule and keeps it in step, and reads back what else is on those days so it can tell you about a clash. It never changes anything else.'));
+    if (unread) {
+      // Offline, or Firestore said no. Showing the no-key screen here would
+      // invite a tap that writes an empty key over a real one on the server
+      // — which is how a working connection quietly dies.
+      wrap.appendChild(h('div', { class: 'hint', style: { margin: '2px 2px 10px' } },
+        'Could not read your connection settings just now. Nothing has changed. Try again when you are back online.'));
+      wrap.appendChild(h('button', { class: 'btn small secondary', type: 'button', onclick: () => {
+        unread = false; conn = null; draw(); load();
+      } }, '↻ Try again'));
+      return;
+    }
     if (conn === null) { wrap.appendChild(h('div', { class: 'spinner' })); return; }
 
     // The way in that needs nothing pasted: MyTrip proves it is signed in as
@@ -7293,10 +7305,13 @@ function connectedAppsSection() {
         draw();
       } }, '✕ Disconnect')));
   };
+  // A missing document means there is no key yet. A failed read means we do
+  // not know, and must not write anything until we do.
+  const load = () => DB.getItem('_connect', '_connect')
+    .then(it => { conn = (it && it.data) || { key: '' }; unread = false; draw(); })
+    .catch(() => { conn = { key: '' }; unread = true; draw(); });
   draw();
-  DB.getItem('_connect', '_connect')
-    .then(it => { conn = (it && it.data) || { key: '' }; draw(); })
-    .catch(() => { conn = { key: '' }; draw(); });
+  load();
   return wrap;
 }
 

@@ -49,6 +49,16 @@ async function verifiedEmail(idToken) {
   const u = (j.users || [])[0];
   const email = String((u && u.email) || '').trim().toLowerCase();
   if (!email) throw new Error('That sign-in has no email address on it.');
+
+  // Anyone can sign up to MyTrip with any address nobody has used there yet
+  // — approval gates its screens, not the minting of tokens. So an
+  // unverified address proves somebody typed it, which is not the same as
+  // owning it. Without this, a stranger could register an address that is
+  // in MLN_USERS but has never signed in to MyTrip, and walk in.
+  if (u.emailVerified !== true) {
+    throw new Error('That email address has not been confirmed. Open the verification link MyTrip sent you.');
+  }
+  if (u.disabled === true) throw new Error('That account is disabled.');
   return email;
 }
 

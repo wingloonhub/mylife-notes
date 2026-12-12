@@ -20,7 +20,13 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function dayMs(dateStr) {
   if (!DATE.test(dateStr || '')) return null;
-  return Date.UTC(+dateStr.slice(0, 4), +dateStr.slice(5, 7) - 1, +dateStr.slice(8, 10));
+  const y = +dateStr.slice(0, 4), m = +dateStr.slice(5, 7), d = +dateStr.slice(8, 10);
+  const ms = Date.UTC(y, m - 1, d);
+  // '2026-13-45' is the right shape and not a date. Date.UTC would roll it
+  // forward to the following February and answer with a straight face.
+  const back = new Date(ms);
+  if (back.getUTCFullYear() !== y || back.getUTCMonth() + 1 !== m || back.getUTCDate() !== d) return null;
+  return ms;
 }
 function dayStr(ms) { return new Date(ms).toISOString().slice(0, 10); }
 
@@ -116,9 +122,13 @@ function occurrencesBetween(d, from, to) {
   // the window, so the scan starts where the window does.
   if (!cap && cur < lo) cur = lo;
 
+  // A count-capped series has to be walked from its anchor to know which
+  // occurrence a day is, so a weekly card running since 2015 needs years of
+  // days before it reaches the window. 40000 is a century of them, still
+  // bounded, and cheap: the body is a few comparisons.
   const out = [];
   let seen = 0;
-  for (let i = 0; i < 4000 && cur <= hi; i++, cur += 86400000) {
+  for (let i = 0; i < 40000 && cur <= hi; i++, cur += 86400000) {
     if (!occursOn(d, cur)) continue;
     seen++;
     if (cap && seen > cap) break;

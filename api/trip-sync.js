@@ -161,12 +161,14 @@ module.exports = async (req, res) => {
     // How it is allowed in, as it stands in your own data right now
     const conn = await getItem(project, uid, idToken, CONNECT_ID);
     const cdata = (conn && conn.data) || {};
-    if (proved) {
-      if (cdata.allowMyTrip === false) {
-        res.status(403).json({ error: 'MyTrip is switched off in MyLife Hub → Settings → Connected apps.' });
-        return;
-      }
-    } else {
+    // The switch is checked before either door, because the screen it lives
+    // on says "MyTrip cannot sync or read, however it signs in" — and a key
+    // left in place from months ago is one of the ways it signs in.
+    if (cdata.allowMyTrip === false) {
+      res.status(403).json({ error: 'MyTrip is switched off in MyLife Hub → Settings → Connected apps.' });
+      return;
+    }
+    if (!proved) {
       const stored = cdata.key || '';
       if (!stored || stored !== key) {
         res.status(403).json({ error: 'That pairing key does not match. Create a new one in MyLife Hub → Settings → Connected apps.' });
