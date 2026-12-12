@@ -445,7 +445,7 @@ const CAT_GUIDE = {
   vault: { what: 'A password store — platform, username, password — kept behind your account password, which it asks for every time you open it.', unique: 'The only category locked behind your password on every open, with passwords masked until you reveal them.', reminders: null },
   memberships: { what: 'Keep membership cards and numbers with a photo of the card, and reorder them by priority.', unique: 'Snap the physical card and drag your most-used ones to the top.', reminders: null },
   tax: { what: 'File receipts by year and category with a photo, ready for tax time.', unique: 'Auto-organises receipts by tax year and category, so filing season is just a scroll.', reminders: null },
-  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance, an allowance you send home — and money owed between you and other people, either way round. The Monthly tab is your categories: make the ones you actually use, Entertainment or Bills or Allowance to family, then go into one to add what you pay. Nothing comes built in. Money owed takes a payment at a time, so a card carries what is LEFT, not what it started at.', unique: 'The Summary tab answers the questions you actually ask — what do I pay every month and for what, and who do I owe what. Costs are totalled by category with a year-at-this-rate figure; money owed is netted off person by person, so someone who owes you on one thing and is owed on another shows up once, for the difference.', reminders: 'A money reminder lives on the card itself, not in Reminders, so bills and debts never get mixed in with the rest. A monthly cost counts down to the day it is charged and messages you once a month; money owed gives you a heads-up before the date, one on the day, then a weekly nudge if it goes past. Settings → Telegram can take a second chat ID just for these, so money has its own thread.' },
+  expenses: { what: 'Two things that both cost you money: what goes out every month — Netflix, rent, insurance, an allowance you send home — and money owed between you and other people, either way round. The Monthly tab is your categories: make the ones you actually use, Entertainment or Bills or Allowance to family, then go into one to add what you pay. Nothing comes built in. Money owed takes a payment at a time, so a card carries what is LEFT, not what it started at.', unique: 'The Due tab is the one to open first — anything late, anything landing today, anything close enough to want warning about, soonest first, with the buttons to deal with it right there. The Summary tab answers the other questions: what do I pay every month and for what, and who do I owe what, netted off person by person, so someone who owes you on one thing and is owed on another shows up once, for the difference.', reminders: 'A money reminder lives on the card itself, not in Reminders, so bills and debts never get mixed in with the rest. Pick how far ahead you want warning and, like a Reminder card, whether it goes once or keeps nudging every 30 minutes to 4 hours until you tap "Turn off" — repeating only on the day itself, never overnight. Money owed also gets a weekly nudge while it stays late. Settings → Telegram can take a second chat ID just for these, so money has its own thread.' },
   party: { what: 'Plan a party — guests, budget, things to buy and games — and share it live with family by email.', unique: 'Live co-planning — everyone you invite edits the same party in real time.', reminders: null },
   trips: { what: 'Plan local or overseas trips: flights, travellers and their tickets, hotel check-in/out and a packing list. Can be shared live with your group.', unique: 'Keeps each traveller\'s ticket / boarding-pass QR in one place so it\'s ready at the airport.', reminders: 'Switched on in Settings → Trip Reminders and applied to every trip — Telegram alerts timed off departure, the return flight, and hotel check-in/out.' },
   buy: { what: 'One running list of things you need to buy — type the item, tap Add. Tick it off once you\'ve bought it, and add the shop, price or a note by tapping the item.', unique: 'Not groceries: the bigger one-off things you keep meaning to buy. Marks items Urgent or Soon and totals up roughly what the list will cost you.', reminders: null },
@@ -2536,12 +2536,13 @@ function summary(cat, data, opts = {}) {
           meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(data.remindFreq) : '',
                  (owed ? 'owes you ' : 'you owe ') + fmtMYR(left),
                  (paid > 0 && left > 0) ? ('paid ' + fmtMYR(paid) + ' of ' + fmtMYR(total)) : '',
-                 data.what, data.due && ('by ' + fmtDate(data.due)),
+                 data.what, (opts.hideDue || !data.due) ? '' : ('by ' + fmtDate(data.due)),
                  data.settled ? '✓ settled' : ''].filter(Boolean).join(' · ') };
       }
       return { title: (expNagging(data, Date.now()) ? '🔔 ' : '') + (data.title || 'Expense'),
         meta: [expNagging(data, Date.now()) ? 'reminding now · ' + expNagTxt(data.remindFreq) : '',
-               fmtMYR(data.amount) + ' a month', opts.hideCat ? '' : data.expCat, data.day ? ('day ' + data.day) : '',
+               fmtMYR(data.amount) + ' a month', opts.hideCat ? '' : data.expCat,
+               (opts.hideDue || !data.day) ? '' : ('day ' + data.day),
                data.stopped ? '⏸ paused' : ''].filter(Boolean).join(' · ') };
     }
     case 'events': return { title: data.title || 'Event', meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
@@ -3812,6 +3813,51 @@ function expCatField(data) {
   return wrap;
 }
 
+/* whole days from one 'YYYY-MM-DD' to another; positive means `to` is still ahead */
+function expDaysTo(fromStr, toStr) {
+  const a = Date.parse(fromStr + 'T00:00:00Z'), b = Date.parse(toStr + 'T00:00:00Z');
+  if (isNaN(a) || isNaN(b)) return NaN;
+  return Math.round((b - a) / 86400000);
+}
+/* What needs your attention now: anything late, anything landing today, and
+   anything close enough that you would want the warning. "Close enough" is the
+   lead you set on its reminder — the same window the Telegram message uses —
+   or three days for a card with no reminder at all, so a date you simply typed
+   in still surfaces. */
+function expDueList(items, now) {
+  const today = localDateStr(new Date(now));
+  const out = [];
+  (items || []).forEach(it => {
+    const d = it.data || {};
+    const win = d.remind ? Math.max(0, parseInt(d.remindLead, 10) || 0) : 3;
+    if (d.kind === 'iou') {
+      if (d.settled || expLeft(d) <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(d.due || '')) return;
+      const n = expDaysTo(today, d.due);
+      if (isNaN(n)) return;
+      if (n < 0) out.push({ it, n, bucket: 'overdue', on: d.due });
+      else if (n <= win) out.push({ it, n, bucket: n === 0 ? 'today' : 'soon', on: d.due });
+    } else {
+      if (d.stopped) return;
+      const day = parseInt(d.day, 10);
+      if (!(day >= 1 && day <= 31)) return;
+      const on = expChargeOnOrAfter(today, day);
+      const n = on ? expDaysTo(today, on) : NaN;
+      if (!isNaN(n) && n <= win) out.push({ it, n, bucket: n === 0 ? 'today' : 'soon', on });
+    }
+  });
+  return out.sort((a, b) => a.n - b.n);
+}
+function expDueWhen(e) {
+  const d = e.it.data || {};
+  const verb = d.kind === 'iou'
+    ? (d.dir === 'owed' ? 'due back to you' : 'to pay back')
+    : 'goes out';
+  if (e.n < 0) return (-e.n) + (e.n === -1 ? ' day' : ' days') + ' late · was ' + fmtDate(e.on);
+  if (e.n === 0) return verb + ' today';
+  if (e.n === 1) return verb + ' tomorrow · ' + fmtDate(e.on);
+  return verb + ' in ' + e.n + ' days · ' + fmtDate(e.on);
+}
+
 /* ---- A money reminder nags like a Reminder card does ----
    One message is easy to swipe away and forget, so an expense reminder can keep
    going at an interval until you turn it off, exactly as the Reminder category
@@ -4075,7 +4121,7 @@ function iouView(item) {
 }
 
 async function renderExpensesScreen(listEl, items, sub, sub2) {
-  let tab = (sub === 'iou' || sub === 'settled' || sub === 'summary') ? sub : 'monthly';
+  let tab = (sub === 'iou' || sub === 'settled' || sub === 'summary' || sub === 'due') ? sub : 'monthly';
   let catFilter = null;        // the category you have gone into, '#/cat/expenses/in/<name>'
   let adding = false;          // the "new category" box is open
   let renaming = false;        // the rename box inside a category is open
@@ -4431,6 +4477,63 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
     return rows;
   }
 
+  /* The Due tab: what wants dealing with, soonest first, in three plain groups.
+     A card that is actively nagging carries its ⏹ Turn off here, so the tab is
+     somewhere you can act, not just a list. */
+  function dueTab(L) {
+    const now = Date.now();
+    const all = L.monthly.concat(L.iou);
+    const due = expDueList(all, now);
+    if (!due.length) {
+      body.appendChild(emptyState('expenses', 'Nothing due. No bill about to go out, and nothing owed coming up or late.', true));
+      return;
+    }
+    const groups = [
+      ['overdue', 'Late', 'Past the date it was meant to be paid back.'],
+      ['today', 'Today', 'Landing today.'],
+      ['soon', 'Coming up', 'Close enough that you would want the warning.']
+    ];
+    groups.forEach(([key, title, blurb]) => {
+      const mine = due.filter(e => e.bucket === key);
+      if (!mine.length) return;
+      body.appendChild(h('div', { class: 'section-title', style: { margin: '14px 2px 2px' } }, title + ' (' + mine.length + ')'));
+      body.appendChild(h('div', { class: 'hint', style: { margin: '0 2px 8px' } }, blurb));
+      const rows = h('div', { class: 'list' });
+      mine.forEach(e => {
+        const d = e.it.data || {};
+        const nagging = expNagging(d, now);
+        const action = nagging
+          ? h('button', { class: 'iconbtn small', type: 'button', title: 'Turn off this reminder',
+              onclick: async (ev) => {
+                ev.stopPropagation();
+                const o = expOccur(d, Date.now());
+                if (o.cur) d._ackKey = o.cur.key;
+                try { await DB.saveItem(e.it); } catch (x) {}
+                toast('Turned off until next time');
+                render();
+              } }, '⏹')
+          : (d.kind === 'iou'
+              ? h('button', { class: 'iconbtn small', type: 'button', title: 'Mark it settled',
+                  onclick: async (ev) => {
+                    ev.stopPropagation();
+                    d.settled = true; d.settledAt = Date.now(); d.settledBy = 'hand';
+                    try { await DB.saveItem(e.it); } catch (x) {}
+                    toast('Settled');
+                    render();
+                  } }, '✓')
+              : null);
+        try {
+          const row = buildRow('expenses', e.it, { action, hideDue: true });
+          const meta = row.querySelector('.meta');
+          const line = h('div', { class: 'due-when' + (e.bucket === 'overdue' ? ' late' : '') }, expDueWhen(e));
+          if (meta) meta.parentNode.insertBefore(line, meta); else row.appendChild(line);
+          rows.appendChild(row);
+        } catch (err) { console.error('due row failed', e.it.id, err); }
+      });
+      body.appendChild(rows);
+    });
+  }
+
   function render() {
     const L = lists();
     if (tab === 'settled' && !L.settled.length) {     // the last one went back to outstanding
@@ -4439,7 +4542,9 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
     }
     if (catFilter && tab !== 'monthly') catFilter = null;
     tabsEl.innerHTML = '';
-    const defs = [['summary', 'Summary'],
+    const dueCount = expDueList(L.monthly.concat(L.iou), Date.now()).length;
+    const defs = [['due', 'Due' + (dueCount ? ' (' + dueCount + ')' : '')],
+     ['summary', 'Summary'],
      ['monthly', 'Monthly (' + L.monthly.length + ')'],
      ['iou', 'IOU (' + L.iou.length + ')']];
     if (L.settled.length) defs.push(['settled', 'Settled (' + L.settled.length + ')']);
@@ -4451,6 +4556,7 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
       } }, label)));
 
     body.innerHTML = '';
+    if (tab === 'due') { dueTab(L); setFab(); return; }
     if (tab === 'summary') { body.appendChild(summaryTab(L)); setFab(); return; }
     if (tab === 'monthly') { catFilter ? categoryScreen(L) : monthlyTab(L); setFab(); return; }
 
