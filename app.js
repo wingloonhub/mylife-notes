@@ -1084,6 +1084,7 @@ function buildEditor(cat, data, amOwner) {
          { value: 'iou', label: 'Money owed — between you and someone else' }],
         () => rerenderEditor('expenses', data)));
       if (data.kind === 'iou') {
+        delete data.expCat;        // money owed isn't filed under a category
         if (data.dir == null) data.dir = 'owe';
         a(selectField('Which way round?', data, 'dir',
           [{ value: 'owe', label: 'I owe them' }, { value: 'owed', label: 'They owe me' }]));
@@ -3725,6 +3726,7 @@ const UNCAT = 'Uncategorised';   // where a cost filed under nothing shows up, s
 const catHash = name => '#/cat/expenses/in/' + encodeURIComponent(name);
 let EXP_CATS = EXP_CATS_SEED.slice();
 let _expCatsLoaded = false;
+const expFiled = it => ((it.data || {}).kind !== 'iou' ? ((it.data || {}).expCat || '').trim() : '');
 async function expCatsLoad(items) {
   if (!_expCatsLoaded) {
     try {
@@ -3732,7 +3734,7 @@ async function expCatsLoad(items) {
       const list = it && it.data && it.data.list;
       if (Array.isArray(list) && list.length) EXP_CATS = list.filter(c => typeof c === 'string' && c.trim()).slice(0, 60);
       if (it && it.data && !it.data.pruned) {
-        const used = new Set((items || []).map(x => ((x.data || {}).expCat || '').trim().toLowerCase()).filter(Boolean));
+        const used = new Set((items || []).map(x => expFiled(x).toLowerCase()).filter(Boolean));
         const keep = EXP_CATS.filter(c => !EXP_CATS_LEGACY.includes(c) || used.has(c.toLowerCase()));
         EXP_CATS = keep;
         _expCatsLoaded = true;
@@ -3741,9 +3743,18 @@ async function expCatsLoad(items) {
     } catch (e) {}
     _expCatsLoaded = true;
   }
+  // a category something is actually filed under is kept, whatever the saved
+  // list says — but only a monthly cost counts as filing something
   (items || []).forEach(it => {
-    const c = ((it.data || {}).expCat || '').trim();
+    const c = expFiled(it);
     if (c && !EXP_CATS.some(x => x.toLowerCase() === c.toLowerCase())) EXP_CATS.push(c);
+  });
+  // and clear the stray category off any IOU carrying one, so it cannot come back
+  (items || []).forEach(it => {
+    if ((it.data || {}).kind === 'iou' && it.data.expCat != null) {
+      delete it.data.expCat;
+      DB.saveItem(it).catch(() => {});
+    }
   });
   return EXP_CATS;
 }
