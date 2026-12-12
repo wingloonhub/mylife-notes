@@ -437,8 +437,12 @@ function expMessage(d, first, left) {
     : (d.title || 'that monthly bill');
 
   if (!first) {
+    // "until you switch this off" is the Reminder category's line. Money has a
+    // thing that actually ends it, so say that instead.
+    const until = !iou ? "until it's paid"
+                       : (owed ? "until it's settled" : "until you've paid it off");
     return `Love, this is still not done yet — ${title}.`
-         + `\n\nNo pressure, I'll just keep reminding you until you switch this off.`;
+         + `\n\nNo pressure, I'll just keep reminding you ${until}.`;
   }
   let m = `Hey love, remember ${title}?`;
   const bits = [];
