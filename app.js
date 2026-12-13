@@ -2540,6 +2540,12 @@ function summary(cat, data, opts = {}) {
       return { title: data.title || 'Note', meta: txt || ((data.strokes && data.strokes.length) ? '✍️ Handwritten note' : '') };
     }
     case 'mysched': {
+      if (data.schedType === 'recur' && opts.occOn) {
+        // an Upcoming row stands for one particular day, so say that day
+        return { title: data.title || 'Schedule',
+          meta: [fmtDate(opts.occOn) + (data.time ? ', ' + fmtHM(data.time) : '') + (data.end ? '–' + fmtHM(data.end) : ''),
+                 '🔁 ' + myschedFreqLabel(data), data.location].filter(Boolean).join(' · ') };
+      }
       if (data.schedType === 'recur') {
         const n = myschedNextOccur(data);
         const br = myschedBreakNow(data);
@@ -5175,14 +5181,35 @@ function myschedNextMs(it) {
   const t = new Date(d.when || (d.startDate ? d.startDate + 'T00:00' : ''));
   return isNaN(t) ? null : t.getTime();
 }
-/* How far ahead Upcoming looks. Anything beyond waits under Later. */
+/* How far ahead Upcoming looks. */
 const MYSCHED_SOON_DAYS = 14;
-function myschedIsSoon(it) {
-  const ms = myschedNextMs(it);
-  if (ms == null) return true;              // no date to judge by — keep it in sight
-  const edge = new Date(); edge.setHours(0, 0, 0, 0);
-  edge.setDate(edge.getDate() + MYSCHED_SOON_DAYS);
-  return ms < edge.getTime();
+/* Every occurrence landing inside the window, one entry each — a weekly class
+   seen across a fortnight is two separate things to turn up to, not one card
+   with a date on it. Walks the series through myschedNextOccur, so the caps,
+   the breaks and the skipped days are all honoured without restating them. */
+function myschedOccurrencesIn(items, days) {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const end = new Date(start); end.setDate(end.getDate() + days);
+  const out = [];
+  for (const it of items) {
+    const d = it.data || {};
+    if (d.schedType === 'recur') {
+      let from = new Date(start.getTime() - 1);
+      for (let k = 0; k < 400; k++) {                 // bounded: a daily card is 14 of these
+        const n = myschedNextOccur(d, from);
+        if (!n || n.getTime() >= end.getTime()) break;
+        out.push({ it, ms: n.getTime(), on: localDateStr(n) });
+        from = n;
+      }
+    } else {
+      const ms = myschedNextMs(it);
+      if (ms == null) continue;
+      // a trip already under way still counts as on now, so go by when it ends
+      const endMs = d.endDate ? new Date(d.endDate + 'T23:59').getTime() : ms;
+      if (endMs >= start.getTime() && ms < end.getTime()) out.push({ it, ms, on: localDateStr(new Date(ms)) });
+    }
+  }
+  return out.sort((a, b) => a.ms - b.ms);
 }
 /* One-time migration: fold existing Events, Appointments and Weekly Schedules into My Schedule.
    Events/appointments → one-time cards (fields carried verbatim). Each weekly-schedule session →
@@ -5261,7 +5288,7 @@ async function renderMySchedScreen(listEl, items, sub) {
     const t = new Date(d.when || '').getTime(); return isNaN(t) ? Infinity : t;
   };
   items.sort((a, b) => nextMs(a) - nextMs(b));
-  let tab = (sub === 'schedule' || sub === 'past' || sub === 'cancelled' || sub === 'later') ? sub : 'upcoming';
+  let tab = (sub === 'schedule' || sub === 'past' || sub === 'cancelled') ? sub : 'upcoming';
   const tabsEl = h('div', { class: 'tabs' });
   const note = h('div');
   const body = h('div', { class: 'list' });
@@ -5277,27 +5304,24 @@ async function renderMySchedScreen(listEl, items, sub) {
   const paused = it => { const d = it.data || {}; return d.schedType === 'recur' && !!myschedBreakNow(d); };
   const lists = () => {
     const live = items.filter(it => !myschedIsArchived(it));
+    const onNow = live.filter(it => !off(it));
     return {
-      upcoming: live.filter(it => !off(it) && !paused(it) && myschedIsSoon(it)),
-      later: live.filter(it => !off(it) && !paused(it) && !myschedIsSoon(it)),
-      paused: live.filter(it => !off(it) && paused(it)),
-      schedule: items.filter(it => (it.data || {}).schedType === 'recur' && !off(it)), // manage the recurring set-up
+      // one row per time it actually happens in the window — a break or a
+      // skipped day simply has no occurrence, so nothing needs filtering here
+      upcoming: myschedOccurrencesIn(onNow, MYSCHED_SOON_DAYS),
+      paused: onNow.filter(paused),
+      schedule: onNow,                     // every card you have made, break or no break
       cancelled: live.filter(off),
       past: items.filter(myschedIsArchived)
     };
   };
   function render() {
     const L = lists();
-    if (tab === 'later' && !L.later.length) {        // the last one came within range
-      tab = 'upcoming';
-      try { history.replaceState(null, '', '#/cat/mysched'); } catch (e) {}
-    }
     if (tab === 'cancelled' && !L.cancelled.length) { // the last one was put back
       tab = 'upcoming';
       try { history.replaceState(null, '', '#/cat/mysched'); } catch (e) {}
     }
     const defs = [['upcoming', 'Upcoming (' + L.upcoming.length + ')'], ['schedule', 'Schedule (' + L.schedule.length + ')']];
-    if (L.later.length) defs.push(['later', 'Later (' + L.later.length + ')']);                   // beyond the 14 days
     if (L.cancelled.length) defs.push(['cancelled', 'Cancelled (' + L.cancelled.length + ')']); // shown only when something is in it
     defs.push(['past', 'Past (' + L.past.length + ')']);
     tabsEl.innerHTML = '';
@@ -5309,29 +5333,42 @@ async function renderMySchedScreen(listEl, items, sub) {
       } }, label)));
     note.innerHTML = '';
     if (tab === 'cancelled') note.appendChild(h('div', { class: 'buy-note' }, 'Reminders are off for these. Tap 🔔 to put one back on Upcoming.'));
-    if (tab === 'later') note.appendChild(h('div', { class: 'buy-note' },
-      'More than ' + MYSCHED_SOON_DAYS + ' days away. These move to Upcoming by themselves as they get close.'));
+    if (tab === 'schedule') note.appendChild(h('div', { class: 'buy-note' },
+      'Every card you have made, breaks included. They stay here until they expire or you delete them.'));
     if (tab === 'upcoming') {
-      const bits = ['The next ' + MYSCHED_SOON_DAYS + ' days.'];
-      if (L.later.length) bits.push(L.later.length + ' further out ' + (L.later.length === 1 ? 'is' : 'are') + ' under Later.');
-      if (L.paused.length) bits.push(L.paused.length + ' on a break ' + (L.paused.length === 1 ? 'is' : 'are') + ' under Schedule until it is over: '
-        + L.paused.map(it => (it.data || {}).title || 'Untitled').join(', ') + '.');
+      const bits = ['The next ' + MYSCHED_SOON_DAYS + ' days, one row for each time it happens.'];
+      if (L.paused.length) bits.push(L.paused.length + ' on a break ' + (L.paused.length === 1 ? 'is' : 'are')
+        + ' skipped until it is over: ' + L.paused.map(it => (it.data || {}).title || 'Untitled').join(', ') + '.');
+      bits.push('Every card is under Schedule.');
       note.appendChild(h('div', { class: 'buy-note' }, bits.join(' ')));
     }
     body.innerHTML = '';
     const list = L[tab];
     if (!list.length) {
-      body.appendChild(emptyState('mysched', tab === 'upcoming' ? ('Nothing in the next ' + MYSCHED_SOON_DAYS + ' days.' + (L.later.length ? ' Check Later.' : ' Tap + to add one.'))
-        : tab === 'schedule' ? 'No recurring schedules yet. Tap + and pick "Recurring".'
-        : tab === 'later' ? 'Nothing further out.'
+      body.appendChild(emptyState('mysched', tab === 'upcoming' ? ('Nothing in the next ' + MYSCHED_SOON_DAYS + ' days.' + (L.schedule.length ? ' Your cards are under Schedule.' : ' Tap + to add one.'))
+        : tab === 'schedule' ? 'No cards yet. Tap + to add one.'
         : tab === 'cancelled' ? 'Nothing cancelled.' : 'Nothing in past yet.'));
       return;
     }
-    for (const it of list) {
+    for (const entry of list) {
+      const occOn = tab === 'upcoming' ? entry.on : null;   // the one day this row stands for
+      const it = tab === 'upcoming' ? entry.it : entry;
       const btns = [];
       if (tab !== 'past') {
         const dd = it.data || {};
-        if (dd.schedType === 'recur') {
+        if (dd.schedType === 'recur' && occOn) {
+          /* On Upcoming the row IS one day, so the bell turns off that day. */
+          btns.push(h('button', { class: 'iconbtn small', type: 'button',
+            title: 'Not this time — skip ' + fmtDate(occOn) + ', the rest carries on',
+            onclick: async (e) => {
+              e.stopPropagation();
+              const today = localDateStr(new Date());
+              dd.skips = myschedSkips(dd).filter(x => x >= today).concat([occOn]);
+              try { await DB.saveItem(it); } catch (x) {}
+              toast('Skipping ' + fmtDate(occOn) + ' — the rest carries on');
+              render();
+            } }, '🔕'));
+        } else if (dd.schedType === 'recur') {
           /* A recurring card has many days in it, so the bell means "not this
              time", not "never again" — it skips the next occurrence and the
              series carries on by itself, the way it does after a break. */
@@ -5369,7 +5406,7 @@ async function renderMySchedScreen(listEl, items, sub) {
       }
       const action = btns.length ? h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' } }, ...btns) : null;
       try { // one bad card must not blank the rest of the list
-        const row = buildRow('mysched', it, { action });
+        const row = buildRow('mysched', it, { action, occOn });
         if (it.data && it.data.done) row.classList.add('cancelled-row');
         body.appendChild(row);
         if (tab === 'upcoming' && posP) enrichRowDistance(it, row, posP);
