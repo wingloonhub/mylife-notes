@@ -5183,6 +5183,8 @@ function myschedNextMs(it) {
 }
 /* How far ahead Upcoming looks. */
 const MYSCHED_SOON_DAYS = 14;
+/* does this card have anything inside that window? (used to word a toast) */
+function myschedIsSoonEnough(it) { return myschedOccurrencesIn([it], MYSCHED_SOON_DAYS).length > 0; }
 /* Every occurrence landing inside the window, one entry each — a weekly class
    seen across a fortnight is two separate things to turn up to, not one card
    with a date on it. Walks the series through myschedNextOccur, so the caps,
@@ -5354,7 +5356,19 @@ async function renderMySchedScreen(listEl, items, sub) {
       const occOn = tab === 'upcoming' ? entry.on : null;   // the one day this row stands for
       const it = tab === 'upcoming' ? entry.it : entry;
       const btns = [];
-      if (tab !== 'past') {
+      if (tab === 'cancelled') {
+        /* Whatever the card is, the only thing to do here is put it back.
+           A recurring card cancelled under an older version lands here too,
+           and asking it about skipped days instead would strand it. */
+        btns.push(h('button', { class: 'iconbtn small', type: 'button', title: 'Put this card back',
+          onclick: async (e) => {
+            e.stopPropagation();
+            it.data.done = false;
+            try { await DB.saveItem(it); } catch (x) {}
+            toast('Back on — under Schedule' + (myschedIsSoonEnough(it) ? ' and Upcoming' : ''));
+            render();
+          } }, '🔔'));
+      } else if (tab !== 'past') {
         const dd = it.data || {};
         if (dd.schedType === 'recur' && occOn) {
           /* On Upcoming the row IS one day, so the bell turns off that day. */
