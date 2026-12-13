@@ -2551,7 +2551,7 @@ function summary(cat, data, opts = {}) {
         const br = myschedBreakNow(data);
         return { title: data.title || 'Schedule', meta: ['🔁 ' + myschedFreqLabel(data) + (data.time ? ' · ' + fmtHM(data.time) : ''),
           br ? '⏸ On a break until ' + fmtDate(br.to) : '',
-          myschedSkipNext(data) ? '⏭ Skipping ' + fmtDate(myschedSkipNext(data)) : '',
+          myschedSkipNext(data) ? '⏭ ' + fmtDate(myschedSkipNext(data)) + ' called off' : '',
           n ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
       }
       if (data.cardType === 'trip') {
@@ -5183,6 +5183,18 @@ function myschedNextMs(it) {
 }
 /* How far ahead Upcoming looks. */
 const MYSCHED_SOON_DAYS = 14;
+/* Every day waved off that is still ahead — one entry per day, not per card,
+   so two skipped Sundays are two things you can put back. */
+function myschedSkippedAhead(items) {
+  const today = localDateStr(new Date());
+  const out = [];
+  for (const it of items) {
+    const d = it.data || {};
+    if (d.schedType !== 'recur') continue;
+    for (const on of myschedSkips(d)) if (on >= today) out.push({ it, on });
+  }
+  return out.sort((a, b) => a.on.localeCompare(b.on));
+}
 /* does this card have anything inside that window? (used to word a toast) */
 function myschedIsSoonEnough(it) { return myschedOccurrencesIn([it], MYSCHED_SOON_DAYS).length > 0; }
 /* Every occurrence landing inside the window, one entry each — a weekly class
@@ -5312,8 +5324,11 @@ async function renderMySchedScreen(listEl, items, sub) {
       // skipped day simply has no occurrence, so nothing needs filtering here
       upcoming: myschedOccurrencesIn(onNow, MYSCHED_SOON_DAYS),
       paused: onNow.filter(paused),
+
       schedule: onNow,                     // every card you have made, break or no break
-      cancelled: live.filter(off),
+      // both kinds of "I turned this off and may want it back": a single day
+      // of a recurring card, and a one-time card cancelled outright
+      cancelled: myschedSkippedAhead(onNow).concat(live.filter(off).map(it => ({ it, on: null }))),
       past: items.filter(myschedIsArchived)
     };
   };
@@ -5334,9 +5349,10 @@ async function renderMySchedScreen(listEl, items, sub) {
         render();
       } }, label)));
     note.innerHTML = '';
-    if (tab === 'cancelled') note.appendChild(h('div', { class: 'buy-note' }, 'Reminders are off for these. Tap 🔔 to put one back on Upcoming.'));
+    if (tab === 'cancelled') note.appendChild(h('div', { class: 'buy-note' },
+      'Called off — tap 🔔 to put one back. Cancelling one day of a repeating card leaves the card itself alone; it keeps going, and stays under Schedule.'));
     if (tab === 'schedule') note.appendChild(h('div', { class: 'buy-note' },
-      'Every card you have made, breaks included. They stay here until they expire or you delete them.'));
+      'The cards themselves. Each one makes the days you see under Upcoming. Calling off a day leaves its card here; delete a card and it stops for good.'));
     if (tab === 'upcoming') {
       const bits = ['The next ' + MYSCHED_SOON_DAYS + ' days, one row for each time it happens.'];
       if (L.paused.length) bits.push(L.paused.length + ' on a break ' + (L.paused.length === 1 ? 'is' : 'are')
@@ -5353,19 +5369,26 @@ async function renderMySchedScreen(listEl, items, sub) {
       return;
     }
     for (const entry of list) {
-      const occOn = tab === 'upcoming' ? entry.on : null;   // the one day this row stands for
-      const it = tab === 'upcoming' ? entry.it : entry;
+      // Upcoming and Cancelled deal in single days ({it, on}); Schedule and
+      // Past deal in the cards themselves, which arrive bare.
+      const it = entry.it || entry;
+      const occOn = entry.on || null;                      // the one day this row stands for, if any
       const btns = [];
       if (tab === 'cancelled') {
-        /* Whatever the card is, the only thing to do here is put it back.
-           A recurring card cancelled under an older version lands here too,
-           and asking it about skipped days instead would strand it. */
-        btns.push(h('button', { class: 'iconbtn small', type: 'button', title: 'Put this card back',
+        /* The only thing to do to something called off is put it back — so one
+           bell, whether the row is a single day or a whole card. (A recurring
+           card cancelled by an older version lands here as a card, and asking
+           it about days instead would strand it.) */
+        btns.push(h('button', { class: 'iconbtn small', type: 'button',
+          title: occOn ? ('Put ' + fmtDate(occOn) + ' back on') : 'Put this card back',
           onclick: async (e) => {
             e.stopPropagation();
-            it.data.done = false;
+            const dd = it.data || {};
+            if (occOn) { dd.skips = myschedSkips(dd).filter(x => x !== occOn); }
+            else { dd.done = false; }
             try { await DB.saveItem(it); } catch (x) {}
-            toast('Back on — under Schedule' + (myschedIsSoonEnough(it) ? ' and Upcoming' : ''));
+            toast(occOn ? ('Back on for ' + fmtDate(occOn))
+                        : ('Back on — under Schedule' + (myschedIsSoonEnough(it) ? ' and Upcoming' : '')));
             render();
           } }, '🔔'));
       } else if (tab !== 'past') {
@@ -5373,40 +5396,33 @@ async function renderMySchedScreen(listEl, items, sub) {
         if (dd.schedType === 'recur' && occOn) {
           /* On Upcoming the row IS one day, so the bell turns off that day. */
           btns.push(h('button', { class: 'iconbtn small', type: 'button',
-            title: 'Not this time — skip ' + fmtDate(occOn) + ', the rest carries on',
+            title: 'Call off ' + fmtDate(occOn) + ' only — the card itself carries on',
             onclick: async (e) => {
               e.stopPropagation();
               const today = localDateStr(new Date());
               dd.skips = myschedSkips(dd).filter(x => x >= today).concat([occOn]);
               try { await DB.saveItem(it); } catch (x) {}
-              toast('Skipping ' + fmtDate(occOn) + ' — the rest carries on');
+              toast(fmtDate(occOn) + ' called off — put it back under Cancelled');
               render();
             } }, '🔕'));
         } else if (dd.schedType === 'recur') {
           /* A recurring card has many days in it, so the bell means "not this
-             time", not "never again" — it skips the next occurrence and the
-             series carries on by itself, the way it does after a break. */
-          const pending = myschedSkipNext(dd);
+             time", not "never again" — it skips the next one and the series
+             carries on by itself, the way it does after a break. Putting a day
+             back is the Skipped tab's job, so this bell only ever skips. */
           btns.push(h('button', { class: 'iconbtn small', type: 'button',
-            title: pending ? ('Put ' + fmtDate(pending) + ' back on') : 'Skip just the next one — the series carries on',
+            title: 'Call off the next one only — the card itself carries on',
             onclick: async (e) => {
               e.stopPropagation();
-              const today = localDateStr(new Date());
-              if (pending) {
-                dd.skips = myschedSkips(dd).filter(x => x !== pending);
-                try { await DB.saveItem(it); } catch (x) {}
-                toast('Back on for ' + fmtDate(pending));
-              } else {
-                const nxt = myschedNextOccur(dd, new Date());
-                if (!nxt) { toast('Nothing left in this series to skip'); return; }
-                const ds = localDateStr(nxt);
-                // keep only what is still ahead, so the list cannot grow forever
-                dd.skips = myschedSkips(dd).filter(x => x >= today).concat([ds]);
-                try { await DB.saveItem(it); } catch (x) {}
-                toast('Skipping ' + fmtDate(ds) + ' — the rest carries on');
-              }
+              const nxt = myschedNextOccur(dd, new Date());
+              if (!nxt) { toast('Nothing left on this card to call off'); return; }
+              const today = localDateStr(new Date()), ds = localDateStr(nxt);
+              // keep only what is still ahead, so the list cannot grow forever
+              dd.skips = myschedSkips(dd).filter(x => x >= today).concat([ds]);
+              try { await DB.saveItem(it); } catch (x) {}
+              toast(fmtDate(ds) + ' called off — put it back under Cancelled');
               render();
-            } }, pending ? '🔔' : '🔕'));
+            } }, '🔕'));
         } else {
           const isOff = off(it);
           btns.push(h('button', { class: 'iconbtn small', type: 'button', title: isOff ? 'Put back on Upcoming' : 'Cancel this one (reminders off)', onclick: async (e) => {
