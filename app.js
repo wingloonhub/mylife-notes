@@ -5397,7 +5397,7 @@ async function renderMySchedScreen(listEl, items, sub) {
     if (tab === 'cancelled') note.appendChild(h('div', { class: 'buy-note' },
       'Called off — tap 🔔 to put one back. Cancelling one day of a repeating card leaves the card itself alone; it keeps going, and stays under Schedule.'));
     if (tab === 'schedule') note.appendChild(h('div', { class: 'buy-note' },
-      'The cards themselves. Each one makes the days you see under Upcoming. Calling off a day leaves its card here; delete a card and it stops for good.'));
+      'The cards themselves. Each one makes the days you see under Upcoming. Tap 🔕 to pause a repeating card with no end date, 🔔 to start it up again — delete it and it stops for good.'));
     if (tab === 'upcoming') {
       const bits = ['The next ' + MYSCHED_SOON_DAYS + ' days, one row for each time it happens.'];
       if (L.paused.length) bits.push(L.paused.length + ' on a break ' + (L.paused.length === 1 ? 'is' : 'are')
@@ -5451,23 +5451,26 @@ async function renderMySchedScreen(listEl, items, sub) {
               render();
             } }, '🔕'));
         } else if (dd.schedType === 'recur') {
-          /* A recurring card has many days in it, so the bell means "not this
-             time", not "never again" — it skips the next one and the series
-             carries on by itself, the way it does after a break. Putting a day
-             back is the Skipped tab's job, so this bell only ever skips. */
+          /* Here the row is the card, not one of its days, so the bell pauses
+             the card itself — with no end date, until you start it up again.
+             (Calling off a single day is Upcoming's bell, where a row is a day.) */
+          const openBrk = myschedBreakOpenNow(dd);
           btns.push(h('button', { class: 'iconbtn small', type: 'button',
-            title: 'Call off the next one only — the card itself carries on',
+            title: openBrk ? 'Start it up again' : 'Pause it — no end date, until you turn it back on',
             onclick: async (e) => {
               e.stopPropagation();
-              const nxt = myschedNextOccur(dd, new Date());
-              if (!nxt) { toast('Nothing left on this card to call off'); return; }
-              const today = localDateStr(new Date()), ds = localDateStr(nxt);
-              // keep only what is still ahead, so the list cannot grow forever
-              dd.skips = myschedSkips(dd).filter(x => x >= today).concat([ds]);
-              try { await DB.saveItem(it); } catch (x) {}
-              toast(fmtDate(ds) + ' called off — put it back under Cancelled');
+              if (openBrk) {
+                // clear every open-ended pause; breaks with real dates stay put
+                dd.breaks = (Array.isArray(dd.breaks) ? dd.breaks : []).filter(b => !(b && b.from && !b.to));
+                try { await DB.saveItem(it); } catch (x) {}
+                toast('Back on — next ' + (function () { const n = myschedNextOccur(dd, new Date()); return n ? fmtDate(localDateStr(n)) : 'time it comes round'; })());
+              } else {
+                dd.breaks = (Array.isArray(dd.breaks) ? dd.breaks : []).concat([{ from: localDateStr(new Date()), to: '', why: 'Paused' }]);
+                try { await DB.saveItem(it); } catch (x) {}
+                toast('Paused — tap 🔔 here when you want it back');
+              }
               render();
-            } }, '🔕'));
+            } }, openBrk ? '🔔' : '🔕'));
         } else {
           const isOff = off(it);
           btns.push(h('button', { class: 'iconbtn small', type: 'button', title: isOff ? 'Put back on Upcoming' : 'Cancel this one (reminders off)', onclick: async (e) => {
