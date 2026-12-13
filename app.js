@@ -5217,7 +5217,12 @@ function myschedSkippedAhead(items) {
   for (const it of items) {
     const d = it.data || {};
     if (d.schedType !== 'recur') continue;
-    for (const on of myschedSkips(d)) if (on >= today) out.push({ it, on });
+    // the whole card is off, so its days are not happening for a bigger reason
+    if (myschedBreakOpenNow(d)) continue;
+    for (const on of myschedSkips(d)) {
+      // likewise a day inside a break: putting it back would change nothing
+      if (on >= today && !myschedOnBreak(d, on)) out.push({ it, on });
+    }
   }
   return out.sort((a, b) => a.on.localeCompare(b.on));
 }
@@ -5471,14 +5476,27 @@ async function renderMySchedScreen(listEl, items, sub) {
             onclick: async (e) => {
               e.stopPropagation();
               if (openBrk) {
+                const today = localDateStr(new Date());
                 // clear every open-ended pause; breaks with real dates stay put
                 dd.breaks = (Array.isArray(dd.breaks) ? dd.breaks : []).filter(b => !(b && b.from && !b.to));
+                // and any day called off while it was stopped, which pausing now
+                // clears anyway — this catches cards paused before it did
+                const stale = myschedSkips(dd).filter(x => x >= today).length;
+                dd.skips = myschedSkips(dd).filter(x => x < today);
                 try { await DB.saveItem(it); } catch (x) {}
-                toast('Back on — next ' + (function () { const n = myschedNextOccur(dd, new Date()); return n ? fmtDate(localDateStr(n)) : 'time it comes round'; })());
+                toast('Back on — next ' + (function () { const n = myschedNextOccur(dd, new Date()); return n ? fmtDate(localDateStr(n)) : 'time it comes round'; })()
+                  + (stale ? ' · cleared ' + stale + ' day' + (stale === 1 ? '' : 's') + ' called off while it was paused' : ''));
               } else {
-                dd.breaks = (Array.isArray(dd.breaks) ? dd.breaks : []).concat([{ from: localDateStr(new Date()), to: '', why: 'Paused' }]);
+                const today = localDateStr(new Date());
+                // the whole card is stopping, so days called off one at a time
+                // no longer mean anything — drop them rather than leave them to
+                // reappear under Cancelled the moment it starts up again
+                const dropped = myschedSkips(dd).filter(x => x >= today).length;
+                dd.skips = myschedSkips(dd).filter(x => x < today);
+                dd.breaks = (Array.isArray(dd.breaks) ? dd.breaks : []).concat([{ from: today, to: '', why: 'Paused' }]);
                 try { await DB.saveItem(it); } catch (x) {}
-                toast('Paused — tap 🔔 here when you want it back');
+                toast('Paused — tap 🔔 here when you want it back'
+                  + (dropped ? ' · cleared ' + dropped + ' day' + (dropped === 1 ? '' : 's') + ' you had called off' : ''));
               }
               render();
             } }, openBrk ? '🔔' : '🔕'));
