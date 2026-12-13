@@ -2547,22 +2547,25 @@ function summary(cat, data, opts = {}) {
     case 'mysched': {
       if (data.schedType === 'recur' && opts.occOn) {
         // an Upcoming row stands for one particular day, so say that day
-        return { title: data.title || 'Schedule',
+        return { title: data.title || 'Schedule', tag: { text: 'Repeats', cls: 'rep' },
           meta: [fmtDate(opts.occOn) + (data.time ? ', ' + fmtHM(data.time) : '') + (data.end ? '–' + fmtHM(data.end) : ''),
-                 '🔁 ' + myschedFreqLabel(data), data.location].filter(Boolean).join(' · ') };
+                 myschedFreqLabel(data), data.location].filter(Boolean).join(' · ') };
       }
       if (data.schedType === 'recur') {
         const n = myschedNextOccur(data);
         const br = myschedBreakNow(data);
-        return { title: data.title || 'Schedule', meta: ['🔁 ' + myschedFreqLabel(data) + (data.time ? ' · ' + fmtHM(data.time) : ''),
+        return { title: data.title || 'Schedule', tag: { text: 'Repeats', cls: 'rep' },
+          meta: [myschedFreqLabel(data) + (data.time ? ' · ' + fmtHM(data.time) : ''),
           br ? (br.to ? '⏸ On a break until ' + fmtDate(br.to) : '⏸ Paused — no end date, until you turn it back on') : '',
           myschedSkipNext(data) ? '⏭ ' + fmtDate(myschedSkipNext(data)) + ' called off' : '',
           n ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
       }
       if (data.cardType === 'trip') {
-        return { title: data.title || 'Trip', meta: ['🧳 In ' + fmtDT(data.when), data.endDate ? 'Out ' + fmtDate(data.endDate) + (data.end ? ', ' + fmtHM(data.end) : '') : '', data.location].filter(Boolean).join(' · ') };
+        return { title: data.title || 'Trip', tag: { text: 'One-time', cls: 'one' },
+          meta: ['🧳 In ' + fmtDT(data.when), data.endDate ? 'Out ' + fmtDate(data.endDate) + (data.end ? ', ' + fmtHM(data.end) : '') : '', data.location].filter(Boolean).join(' · ') };
       }
-      return { title: data.title || 'Schedule', meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
+      return { title: data.title || 'Schedule', tag: { text: 'One-time', cls: 'one' },
+        meta: [fmtDT(data.when), data.location].filter(Boolean).join(' · ') };
     }
     case 'expenses': {
       if (data.kind === 'iou') {
@@ -4957,7 +4960,8 @@ function buildRow(cat, it, opts = {}) {
     s.thumb ? h('img', { class: 'thumb', src: '' }) : null,
     h('div', { class: 'main' },
       h('div', { class: 'title' }, s.fav ? h('span', { class: 'fav-star' }, '★ ') : null, s.title),
-      s.meta ? h('div', { class: 'meta' }, s.meta) : null,
+      (s.meta || s.tag) ? h('div', { class: 'meta' },
+        s.tag ? h('span', { class: 'kind-tag ' + s.tag.cls }, s.tag.text) : null, s.meta) : null,
       s.meta2 ? h('div', { class: 'meta' }, s.meta2) : null,
       sharedBadge,
       preview),
@@ -5197,7 +5201,7 @@ function myschedNextMs(it) {
   return isNaN(t) ? null : t.getTime();
 }
 /* How far ahead Upcoming looks. */
-const MYSCHED_SOON_DAYS = 14;
+const MYSCHED_SOON_DAYS = 8;
 /* Every day waved off that is still ahead — one entry per day, not per card,
    so two skipped Sundays are two things you can put back. */
 function myschedSkippedAhead(items) {
