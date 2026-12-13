@@ -5197,6 +5197,34 @@ function myschedSkippedAhead(items) {
 }
 /* does this card have anything inside that window? (used to word a toast) */
 function myschedIsSoonEnough(it) { return myschedOccurrencesIn([it], MYSCHED_SOON_DAYS).length > 0; }
+/* When has an occurrence been and gone? An hour after it ends, or two hours
+   after it starts when there is no end time — long enough that it is still
+   there while you are at the thing, gone once it is behind you. With no clock
+   on it at all, it lasts the day; a multi-day card lasts until its last day. */
+function myschedOccUntil(d, on) {
+  const HM = new RegExp('^([0-9]{2}):([0-9]{2})$');
+  const at = (ds, hm) => {
+    const m = HM.exec(hm || '');
+    if (!m || !ds) return null;
+    const t = new Date(ds + 'T00:00');
+    if (isNaN(t)) return null;
+    t.setHours(Number(m[1]), Number(m[2]), 0, 0);
+    return t.getTime();
+  };
+  const nextMidnight = ds => { const t = new Date(ds + 'T00:00'); t.setDate(t.getDate() + 1); return t.getTime(); };
+  const startHm = d.time || String(d.when || '').slice(11, 16);
+  const lastDay = (d.endDate && d.endDate > on) ? d.endDate : on;
+  let endMs = at(lastDay, d.end);
+  if (endMs == null && lastDay !== on) endMs = nextMidnight(lastDay);   // runs for days, no check-out time
+  const startMs = at(on, startHm);
+  if (endMs != null) {
+    // an evening thing ending after midnight reads as an earlier clock time
+    if (startMs != null && lastDay === on && endMs <= startMs) endMs += 86400000;
+    return endMs + 3600000;
+  }
+  if (startMs != null) return startMs + 7200000;
+  return nextMidnight(on);
+}
 /* Every occurrence landing inside the window, one entry each — a weekly class
    seen across a fortnight is two separate things to turn up to, not one card
    with a date on it. Walks the series through myschedNextOccur, so the caps,
@@ -5212,7 +5240,8 @@ function myschedOccurrencesIn(items, days) {
       for (let k = 0; k < 400; k++) {                 // bounded: a daily card is 14 of these
         const n = myschedNextOccur(d, from);
         if (!n || n.getTime() >= end.getTime()) break;
-        out.push({ it, ms: n.getTime(), on: localDateStr(n) });
+        const on = localDateStr(n);
+        if (myschedOccUntil(d, on) > Date.now()) out.push({ it, ms: n.getTime(), on });
         from = n;
       }
     } else {
@@ -5220,7 +5249,8 @@ function myschedOccurrencesIn(items, days) {
       if (ms == null) continue;
       // a trip already under way still counts as on now, so go by when it ends
       const endMs = d.endDate ? new Date(d.endDate + 'T23:59').getTime() : ms;
-      if (endMs >= start.getTime() && ms < end.getTime()) out.push({ it, ms, on: localDateStr(new Date(ms)) });
+      const on = localDateStr(new Date(ms));
+      if (endMs >= start.getTime() && ms < end.getTime() && myschedOccUntil(d, on) > Date.now()) out.push({ it, ms, on });
     }
   }
   return out.sort((a, b) => a.ms - b.ms);
