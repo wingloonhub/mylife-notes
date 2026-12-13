@@ -2554,11 +2554,16 @@ function summary(cat, data, opts = {}) {
       if (data.schedType === 'recur') {
         const n = myschedNextOccur(data);
         const br = myschedBreakNow(data);
-        return { title: data.title || 'Schedule', tag: { text: 'Repeats', cls: 'rep' },
+        const openBr = myschedBreakOpenNow(data);
+        const tag = openBr ? { text: 'Paused', cls: 'pause' }
+                  : br ? { text: 'On break', cls: 'brk' }
+                       : { text: 'Repeats', cls: 'rep' };
+        return { title: data.title || 'Schedule', tag: tag,
           meta: [myschedFreqLabel(data) + (data.time ? ' · ' + fmtHM(data.time) : ''),
-          br ? (br.to ? '⏸ On a break until ' + fmtDate(br.to) : '⏸ Paused — no end date, until you turn it back on') : '',
+          // the chip has said paused already; a dated break still needs its date
+          (br && br.to) ? 'until ' + fmtDate(br.to) : '',
           myschedSkipNext(data) ? '⏭ ' + fmtDate(myschedSkipNext(data)) + ' called off' : '',
-          n ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
+          (n && !openBr) ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
       }
       if (data.cardType === 'trip') {
         return { title: data.title || 'Trip', tag: { text: 'One-time', cls: 'one' },
@@ -4956,7 +4961,9 @@ function buildRow(cat, it, opts = {}) {
   const sharedBadge = it._shared
     ? h('div', { class: 'meta', style: { color: 'var(--accent)' } }, it._amOwner ? '👥 Shared by you' : ('👥 Shared by ' + (it._ownerEmail || 'someone')))
     : null;
-  const row = h('div', { class: 'row', onclick: () => navigate(target) },
+  // a card that is not running reads quieter than one that is
+  const resting = s.tag && (s.tag.cls === 'pause' || s.tag.cls === 'brk');
+  const row = h('div', { class: 'row' + (resting ? ' resting-row' : ''), onclick: () => navigate(target) },
     s.thumb ? h('img', { class: 'thumb', src: '' }) : null,
     h('div', { class: 'main' },
       h('div', { class: 'title' }, s.fav ? h('span', { class: 'fav-star' }, '★ ') : null, s.title),

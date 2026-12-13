@@ -528,4 +528,8 @@ body {
   text-transform: uppercase; padding: 1px 7px; border-radius: 999px; margin-right: 7px;
   vertical-align: 1px; white-space: nowrap; }
 .kind-tag.rep { background: rgba(124, 92, 255, .20); color: var(--accent); border: 1px solid rgba(124, 92, 255, .32); }
-.kind-tag.one { background: rgba(255, 180, 60, .14); color: #ffbe55; border: 1px solid rgba(255, 180, 60, .30); }
+.kind-tag.one { background: rgba(110, 170, 255, .14); color: #7fb6ff; border: 1px solid rgba(110, 170, 255, .30); }
+/* warm means it is not running right now; cool means it is */
+.kind-tag.pause { background: rgba(255, 110, 110, .16); color: #ff8a8a; border: 1px solid rgba(255, 110, 110, .34); }
+.kind-tag.brk { background: rgba(255, 180, 60, .14); color: #ffbe55; border: 1px solid rgba(255, 180, 60, .30); }
+.resting-row { opacity: .72; }
