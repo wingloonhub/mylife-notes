@@ -422,7 +422,10 @@ body {
 
 /* ---------- Calendar ---------- */
 /* the pinned tile on the home grid: full width, icon beside the words */
-.cal-card { grid-column: 1 / -1; min-height: 0; flex-direction: row; align-items: center; gap: 14px; }
+/* justify-content comes from .cat-card, where it spreads icon and words down a
+   column. In a row it pushes them to opposite edges instead, so reset it. */
+.cal-card { grid-column: 1 / -1; min-height: 0; flex-direction: row; align-items: center;
+  justify-content: flex-start; gap: 14px; }
 .cal-card .emoji { flex: 0 0 auto; }
 .cal-card .name { margin-top: 0; }
 
