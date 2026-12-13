@@ -1714,15 +1714,19 @@ function breaksEditor(data) {
         h('div', { class: 'row2', style: { marginTop: '8px' } },
           h('div', { class: 'field' }, h('label', { style: { fontSize: '12px' } }, 'From'),
             h('input', { type: 'date', value: b.from || '', oninput: e => { b.from = e.target.value; draw(); } })),
-          h('div', { class: 'field' }, h('label', { style: { fontSize: '12px' } }, 'To (last day off)'),
+          h('div', { class: 'field' }, h('label', { style: { fontSize: '12px' } }, 'To (last day off — leave empty for no end)'),
             h('input', { type: 'date', value: b.to || '', oninput: e => { b.to = e.target.value; draw(); } }))),
         bad ? h('div', { class: 'hint', style: { color: 'var(--danger, #ff8a8a)', margin: '0 0 6px' } }, '⚠ The last day off is before the first — this break is ignored until you fix it.') : null,
+        (b.from && !b.to) ? h('div', { class: 'hint', style: { margin: '0 0 6px' } },
+          '⏸ No end date: paused from ' + fmtDate(b.from) + ' until you put an end date here, or remove the break with ✕.') : null,
         h('div', { class: 'field', style: { margin: 0 } },
           h('label', { style: { fontSize: '12px' } }, 'Why (optional)'),
           h('input', { placeholder: 'e.g. School holidays', value: b.why || '', oninput: e => b.why = e.target.value }))));
     });
     wrap.appendChild(h('button', { class: 'btn ghost', type: 'button',
       onclick: () => { data.breaks.push({ from: '', to: '', why: '' }); draw(); } }, '+ Add a break'));
+    wrap.appendChild(h('div', { class: 'hint', style: { marginTop: '6px' } },
+      'Nothing happens during a break — no day on Upcoming, nothing on the calendar, no reminders — and it picks up again by itself the day after. Leave the end date empty to pause it for as long as you like.'));
   }
   draw();
   return wrap;
@@ -2396,7 +2400,8 @@ async function renderDetail(cat, item) {
           h('div', { class: 'section-title' }, 'Breaks — not happening'),
           ...brs.slice().sort((x, y) => x.from.localeCompare(y.from)).map(b =>
             kv((b.why || 'Break') + (b === now ? ' · on now' : ''),
-               fmtDate(b.from) + ' – ' + fmtDate(b.to)))));
+               b.to ? (fmtDate(b.from) + ' – ' + fmtDate(b.to))
+                    : (fmtDate(b.from) + ' – no end date, until you clear it')))));
       }
       if (data.map || data.location) a(mapCard(item));
       break;
@@ -2550,7 +2555,7 @@ function summary(cat, data, opts = {}) {
         const n = myschedNextOccur(data);
         const br = myschedBreakNow(data);
         return { title: data.title || 'Schedule', meta: ['🔁 ' + myschedFreqLabel(data) + (data.time ? ' · ' + fmtHM(data.time) : ''),
-          br ? '⏸ On a break until ' + fmtDate(br.to) : '',
+          br ? (br.to ? '⏸ On a break until ' + fmtDate(br.to) : '⏸ Paused — no end date, until you turn it back on') : '',
           myschedSkipNext(data) ? '⏭ ' + fmtDate(myschedSkipNext(data)) + ' called off' : '',
           n ? 'next ' + fmtDate(localDateStr(n)) : '', data.location].filter(Boolean).join(' · ') };
       }
@@ -5067,11 +5072,18 @@ function myschedFreq(d) {
    and picks up again by itself the day after. Stored as
    d.breaks = [{ from: 'YYYY-MM-DD', to: 'YYYY-MM-DD', why: '' }]. */
 function myschedBreaks(d) {
+  // no "to" means an open break: paused from that day until you end it
   return (Array.isArray(d.breaks) ? d.breaks : [])
-    .filter(b => b && b.from && b.to && b.to >= b.from);
+    .filter(b => b && b.from && (!b.to || b.to >= b.from));
 }
+const myschedBreakOpen = b => !!(b && b.from && !b.to);
 function myschedOnBreak(d, dateStr) {
-  return myschedBreaks(d).some(b => dateStr >= b.from && dateStr <= b.to);
+  return myschedBreaks(d).some(b => dateStr >= b.from && (!b.to || dateStr <= b.to));
+}
+/* an open break has no end, so nothing after it can be scheduled either */
+function myschedBreakOpenNow(d) {
+  const today = localDateStr(new Date());
+  return myschedBreaks(d).find(b => myschedBreakOpen(b) && today >= b.from) || null;
 }
 /* Skipping one occurrence. Turning the bell off on a recurring card means
    "not this time" — this Tuesday's class is off, the series carries on. Kept
@@ -5090,7 +5102,7 @@ function myschedSkipNext(d) {
 /* the break covering today, if there is one — for the "paused" note on a card */
 function myschedBreakNow(d) {
   const today = localDateStr(new Date());
-  return myschedBreaks(d).find(b => today >= b.from && today <= b.to) || null;
+  return myschedBreaks(d).find(b => today >= b.from && (!b.to || today <= b.to)) || null;
 }
 /* does the series occur on this local calendar date? (ignores until/count caps) */
 function myschedOccursOn(d, dt) {
@@ -5168,6 +5180,9 @@ function myschedFreqLabel(d) {
 /* one-time cards archive like events; recurring cards archive when their series is over */
 function myschedIsArchived(it) {
   const d = it.data || {};
+  // paused with no end date: no occurrence will ever be found, but the card is
+  // waiting on you, not finished — it must not drift into Past
+  if (d.schedType === 'recur' && myschedBreakOpenNow(d)) return false;
   if (d.schedType === 'recur') return myschedNextOccur(d) === null;
   if (d.endDate) return localDateStr(new Date()) > d.endDate; // multi-day (trips): stays until check-out passes
   return eventIsArchived(it);

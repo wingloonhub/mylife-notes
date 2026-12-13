@@ -507,8 +507,9 @@ function msFreq(d) {
    the like). Must match the app's myschedOnBreak exactly, or a card the app
    shows as paused would still be sending reminders. */
 function msOnBreak(d, dateStr) {
+  // no "to" means an open break: paused from that day until the user ends it
   return (Array.isArray(d.breaks) ? d.breaks : [])
-    .some(b => b && b.from && b.to && b.to >= b.from && dateStr >= b.from && dateStr <= b.to);
+    .some(b => b && b.from && (!b.to || b.to >= b.from) && dateStr >= b.from && (!b.to || dateStr <= b.to));
 }
 /* One occurrence the user waved off with the bell — "not this time". Must
    match the app's myschedSkipped, or a day the app shows as skipped would
