@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Privacy — MyLife Hub</title>
+<style>
+  :root { --bg:#0f1020; --card:#171833; --line:#272851; --text:#e8e8f5; --muted:#a0a0c0; --accent:#7c5cff; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:16px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:40px 20px 80px; }
+  h1 { font-size:28px; margin:0 0 6px; }
+  h2 { font-size:18px; margin:34px 0 10px; }
+  .sub { color:var(--muted); margin:0 0 28px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px 20px; margin:14px 0; }
+  ul { padding-left:20px; } li { margin:7px 0; }
+  a { color:var(--accent); }
+  code { background:#0b0c1a; border:1px solid var(--line); border-radius:5px; padding:1px 6px; font-size:14px; }
+  .foot { color:var(--muted); font-size:14px; margin-top:38px; border-top:1px solid var(--line); padding-top:18px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Privacy</h1>
+  <p class="sub">MyLife Hub — a personal notes and scheduling app.</p>
+
+  <div class="card">
+    <strong>The short version.</strong> This is a private app built for one household. It is not a
+    product, there are no ads, no analytics and no trackers, and nothing is sold or shared with
+    anyone. Data is stored in the owner's own Google Firebase project and is used only to show it
+    back to the people who entered it.
+  </div>
+
+  <h2>What is stored</h2>
+  <ul>
+    <li>Notes, schedules, reminders, expenses, trips and similar entries you type into the app.</li>
+    <li>Photos you attach, stored in the same private project.</li>
+    <li>Your sign-in email address, used to identify your account.</li>
+  </ul>
+
+  <h2>Google account data</h2>
+  <p>If you connect Gmail, the app reads mail only to list it inside the app:</p>
+  <ul>
+    <li>Access is <strong>read-only</strong> (<code>gmail.readonly</code>). Nothing is sent, replied to,
+        deleted, labelled or changed in your mailbox.</li>
+    <li>Only <strong>metadata</strong> is requested — sender, subject, date, and the short preview
+        snippet Gmail already shows in its own list. Message bodies and attachments are never fetched.</li>
+    <li>Only messages matching a search <em>you</em> configure are read, not your whole mailbox.</li>
+    <li>At most ten of these are kept at a time; older ones are deleted automatically. Deleting them
+        here never affects the email itself.</li>
+    <li>This data is never used for advertising, never sold, never shared, and never used to train
+        any AI model.</li>
+  </ul>
+  <p>The app's use of information from Google APIs follows the
+     <a href="https://developers.google.com/terms/api-services-user-data-policy" target="_blank" rel="noopener">Google
+     API Services User Data Policy</a>, including its Limited Use requirements.</p>
+
+  <h2>Telegram</h2>
+  <p>Reminders and new-mail notices are sent to a Telegram bot that the account owner sets up with
+     their own token and chat ID. Message contents go to Telegram only, and only to that chat.</p>
+
+  <h2>Who can see it</h2>
+  <p>Only you, and anyone you explicitly share an item with inside the app. The data lives in a
+     private Firebase project protected by security rules that limit each account to its own records.</p>
+
+  <h2>Removing it</h2>
+  <ul>
+    <li>Delete any entry in the app and it is gone from storage.</li>
+    <li>Disconnect Gmail at any time at
+        <a href="https://myaccount.google.com/permissions" target="_blank" rel="noopener">myaccount.google.com/permissions</a>.
+        Access stops immediately.</li>
+    <li>Ask the owner to delete your account and everything under it is removed.</li>
+  </ul>
+
+  <h2>Contact</h2>
+  <p>Questions about this app or the data it holds: <strong>CONTACT_EMAIL_HERE</strong></p>
+
+  <p class="foot">Last updated 17 December 2026.</p>
+</main>
+</body>
+</html>
