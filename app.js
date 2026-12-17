@@ -398,6 +398,7 @@ const DB = {
    ============================================================ */
 const CATS = [
   { key: 'quick', name: 'Quick Note', emoji: '📝' },
+  { key: 'office', name: 'My Office Work', singular: 'Email', emoji: '📧' },
   { key: 'todo', name: 'To-Do List', emoji: '✅' },
   { key: 'mysched', name: 'My Schedule', singular: 'Schedule', emoji: '📅' },
   { key: 'events', name: 'Events', singular: 'Event', emoji: '📅', hidden: true },
@@ -2512,6 +2513,9 @@ function summary(cat, data, opts = {}) {
       const thumb = (data.images || [])[0]; // only the finished-dish photo, never ingredient/step photos
       return { title: data.title || 'Recipe', meta: ingCount + ' ingredients · ' + (data.steps || []).length + ' steps', thumb, fav: data.fav };
     }
+    case 'office': return { title: data.subject || '(no subject)',
+      meta: [data.fromName || data.fromEmail, data.at ? fmtMs(data.at) : ''].filter(Boolean).join(' · '),
+      meta2: data.snippet || '' };
     case 'carpark': return { title: data.lot || 'Parking spot', meta: [data.when ? fmtDT(data.when) : '', data.location].filter(Boolean).join(' · '), thumb: (data.images || [])[0] };
     case 'buy': return { title: data.title || 'Item', meta: [data.qty && Number(data.qty) > 1 ? '×' + data.qty : '', data.shop, data.price ? fmtMoneyMaybe(data.price) : ''].filter(Boolean).join(' · ') };
     case 'records': return { title: data.title || 'Record', meta: data.recType === 'address' ? (data.recipient || 'Address') : (data.bank || 'Bank account') };
@@ -3486,6 +3490,7 @@ function homeCount(cat, items) {
       }).length;
       return plural(n, 'activity', 'activities') + ' this week';
     }
+    case 'office': return items.length ? plural(items.length, 'email') : 'Nothing yet';
     case 'records': return plural(items.length, 'record');
     case 'carpark': { const l = items[0]; return (l && l.data) ? ('Last: ' + (l.data.lot || 'photo saved')) : 'No spot saved'; }
     case 'vault': return plural(items.length, 'saved login');
@@ -4731,6 +4736,7 @@ async function listScreen(cat, sub, sub2) {
   const items = await DB.listItems(cat);
   listEl.innerHTML = '';
 
+  if (cat === 'office') { renderOfficeScreen(listEl, items, fab); return; }
   if (cat === 'reminder') { renderReminderScreen(listEl, items, sub); return; }
   if (cat === 'workout') { renderWorkoutScreen(listEl, items, fab, sub); return; }
   if (cat === 'carpark') { renderCarParkScreen(listEl, items, fab); return; }
@@ -5347,6 +5353,27 @@ function myschedEndedOn(d) {
     for (let i = 0; i < 3700; i++) { if (myschedOccursOn(d, cur)) { seen++; if (seen === cnt) return localDateStr(cur); } cur.setDate(cur.getDate() + 1); }
   }
   return null;
+}
+/* Mail arrives here on its own, from the Gmail sync — there is nothing to add
+   by hand, so the + is hidden and a row opens the real email rather than a
+   card of our own. Cards are only a window on the mailbox: the sync keeps the
+   newest few and drops the rest, which never touches the mail itself. */
+function renderOfficeScreen(listEl, items, fab) {
+  if (fab) fab.style.display = 'none';
+  const sorted = items.slice().sort((a, b) => ((b.data || {}).at || 0) - ((a.data || {}).at || 0));
+  listEl.appendChild(h('div', { class: 'note' },
+    sorted.length
+      ? 'The newest ' + sorted.length + ' from Gmail. Tap one to read it there — removing a card here leaves the email alone.'
+      : 'Nothing yet. Mail shows up here on its own once the Gmail sync runs.'));
+  for (const it of sorted) {
+    // buildRow owns the layout every other list uses; the only difference here
+    // is where a tap goes — out to Gmail, since the email is the real thing and
+    // the card is just a pointer at it.
+    const row = buildRow('office', it);
+    const link = (it.data || {}).link;
+    row.onclick = () => { if (link) window.open(link, '_blank', 'noopener'); };
+    listEl.appendChild(row);
+  }
 }
 async function renderMySchedScreen(listEl, items, sub) {
   if (await migrateToMySched()) { try { items = await DB.listItems('mysched'); } catch (e) {} }
