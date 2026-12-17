@@ -462,6 +462,7 @@ body {
 .dot.k-sched { background: #7d74ff; }
 .dot.k-todo { background: #3ec98a; }
 .dot.k-remind { background: #f3c623; }
+.dot.k-money { background: #ff7eb6; }
 .cal-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 14px;
   margin-top: 12px; font-size: 11.5px; color: var(--muted); }
 .cal-legend .lg { display: inline-flex; align-items: center; gap: 5px; }

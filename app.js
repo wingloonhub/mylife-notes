@@ -3897,7 +3897,8 @@ async function homeScreen() {
 const CAL_KIND = {
   sched:  { emoji: '📅', label: 'Schedule' },
   todo:   { emoji: '✅', label: 'To-do ETA' },
-  remind: { emoji: '⏰', label: 'Reminder' }
+  remind: { emoji: '⏰', label: 'Reminder' },
+  money:  { emoji: '💰', label: 'Money' }
 };
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
                 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -3940,7 +3941,8 @@ function calPrep(store) {
                endsOn: d.schedType === 'recur' ? myschedEndedOn(d) : null };
     }),
     todo: store.todo || [],
-    remind: store.remind || []
+    remind: store.remind || [],
+    money: store.money || []
   };
 }
 /* Has this entry been and gone? A whole day that has passed counts, and on
@@ -3978,7 +3980,7 @@ function calEntries(P, dateStr) {
     } else {
       when = d.time ? fmtHM(d.time) + (d.end ? '–' + fmtHM(d.end) : '') : 'All day';
     }
-    out.push({ kind: 'sched', hm, when, endHm: spans ? '' : (d.end || ''),
+    out.push({ it: c.it, kind: 'sched', hm, when, endHm: spans ? '' : (d.end || ''),
       title: d.title || (trip ? 'Trip' : 'Schedule'),
       sub: [d.schedType === 'recur' ? '🔁 ' + myschedFreqLabel(d) : null, d.location].filter(Boolean).join(' · '),
       off: !!d.done, link: '#/view/mysched/' + c.it.id });
@@ -3988,7 +3990,7 @@ function calEntries(P, dateStr) {
     for (const t of (d.items || [])) {
       if (t.eta !== dateStr) continue;
       const hm = d.remindTime || '';
-      out.push({ kind: 'todo', hm, when: hm ? fmtHM(hm) : 'ETA',
+      out.push({ it, item: t, kind: 'todo', hm, when: hm ? fmtHM(hm) : 'ETA',
         title: t.name || 'To-do',
         sub: 'ETA · ' + (d.title || 'To-Do List') + (hm ? ' · reminds ' + fmtHM(hm) : ' · no reminder time set'),
         off: !!t.checked, link: '#/edit/todo/' + it.id });
@@ -4004,27 +4006,71 @@ function calEntries(P, dateStr) {
     /* Turned off for this one occurrence: it was on the day, and you dealt
        with it, so it reads as done rather than as still waiting. */
     const handled = d._ackKey === (remSched(d) === 'once' ? 'once' : dateStr);
-    out.push({ kind: 'remind', hm, when: hm ? fmtHM(hm) : 'Any time',
+    out.push({ it, kind: 'remind', hm, when: hm ? fmtHM(hm) : 'Any time',
       title: d.title || 'Reminder', sub: remSummary(d), off: handled, link: '#/edit/reminder/' + it.id });
+  }
+  /* Money has dates of its own and they were missing here: the day a bill's
+     reminder goes off, and the day money owed is meant to come back. Settled
+     debts and paused costs are left out — nothing is coming for those. A debt
+     whose reminder falls on its own due date is ONE row, not two. */
+  for (const it of P.money) {
+    const d = it.data || {};
+    const iou = d.kind === 'iou';
+    if (iou ? d.settled : d.stopped) continue;
+    const left = iou ? expLeft(d) : (parseFloat(d.amount) || 0);
+    if (iou && left <= 0) continue;
+    const r = expRem(d);
+    let remOn = false;
+    if (d.remind) { try { remOn = calRemindOn(r, dateStr, dt); } catch (e) {} }
+    const dueOn = iou && d.due === dateStr;
+    if (!remOn && !dueOn) continue;
+    const hm = remOn ? (remSched(r) === 'once' ? String(r.when || '').slice(11, 16) : (r.time || '')) : '';
+    const amt = fmtMYR(left);
+    const money = (!iou && d.varies) ? '≈ ' + amt : amt;
+    const sub = iou
+      ? [(d.dir === 'owed' ? 'owes you ' : 'you owe ') + money, d.what,
+         dueOn ? 'pay back by this date' : 'reminder'].filter(Boolean).join(' · ')
+      : [money + ' a month', d.expCat, 'reminder'].filter(Boolean).join(' · ');
+    out.push({ it, kind: 'money', iou, remOn, dueOn, hm,
+      when: hm ? fmtHM(hm) : (dueOn ? 'Due' : 'Any time'),
+      title: iou ? (d.person || 'Someone') : (d.title || 'Expense'),
+      sub: sub,
+      off: remOn && r._ackKey === (remSched(r) === 'once' ? 'once' : dateStr),
+      link: '#/view/expenses/' + it.id });
   }
   out.sort((a, b) => (a.hm || '').localeCompare(b.hm || '') || a.title.localeCompare(b.title));
   return out;
 }
 
 async function calendarScreen(sub) {
-  const bar = appbar('Calendar', 'Schedule · To-do ETAs · Reminders', { back: () => goBack() });
+  const bar = appbar('Calendar', 'Schedule · To-do ETAs · Reminders · Money', { back: () => goBack() });
   const host = h('div', null, h('div', { class: 'spinner' }));
   mount(screen(bar, host));
-  const store = { sched: [], todo: [], remind: [] };
+  const store = { sched: [], todo: [], remind: [], money: [] };
   const got = await Promise.all([
     DB.listItems('mysched').catch(() => []),
     DB.listItems('todo').catch(() => []),
-    DB.listItems('reminder').catch(() => [])
+    DB.listItems('reminder').catch(() => []),
+    DB.listItems('expenses').catch(() => [])
   ]);
-  store.sched = got[0]; store.todo = got[1]; store.remind = got[2];
-  const P = calPrep(store);
-  const cache = new Map();                            // date → entries, built once per visit
+  store.sched = got[0]; store.todo = got[1]; store.remind = got[2]; store.money = got[3];
+  let P = calPrep(store);
+  let cache = new Map();                              // date → entries, built once per visit
   const entriesFor = ds => { if (!cache.has(ds)) cache.set(ds, calEntries(P, ds)); return cache.get(ds); };
+  /* Ticking something off here has to change the dots on the month as well as
+     the row you tapped, so the day cache is thrown away and both are redrawn. */
+  async function saveAndRedraw(it, cat, msg) {
+    try { await DB.saveItem(it); } catch (e) { toast('Could not save that'); return; }
+    try {
+      if (cat === 'todo') store.todo = await DB.listItems('todo');
+      else if (cat === 'reminder') store.remind = await DB.listItems('reminder');
+      else if (cat === 'expenses') store.money = await DB.listItems('expenses');
+    } catch (e) {}
+    P = calPrep(store);
+    cache = new Map();
+    if (msg) toast(msg);
+    drawMonth(); drawDay();
+  }
 
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const todayStr = localDateStr(today);
@@ -4067,13 +4113,48 @@ async function calendarScreen(sub) {
         drawMonth();
       } },
         h('div', { class: 'n' }, dt.getDate()),
-        h('div', { class: 'cal-dots' }, ...kinds.slice(0, 3).map(k => h('span', { class: 'dot k-' + k })))));
+        h('div', { class: 'cal-dots' }, ...kinds.slice(0, 4).map(k => h('span', { class: 'dot k-' + k })))));
     }
   }
   function pick(ds) {
     sel = ds;
     try { history.replaceState(null, '', ds === todayStr ? '#/calendar' : '#/calendar/' + ds); } catch (e) {}
     drawDay();
+  }
+  /* Deal with something without leaving the calendar: tick a to-do off, turn a
+     reminder off, settle money owed. Nothing is offered on a day still to come —
+     there is nothing yet to turn off — and a schedule has no button at all,
+     because a class is over when its time is over, not when you say so. */
+  function calAction(e) {
+    if (sel > todayStr || e.kind === 'sched') return null;
+    const d = e.it && e.it.data || {};
+    const btn = (glyph, title, run) => h('button', { class: 'iconbtn small', type: 'button', title: title,
+      onclick: (ev) => { ev.stopPropagation(); run(); } }, glyph);
+    if (e.kind === 'todo' && e.item) {
+      return e.off
+        ? btn('↺', 'Put it back on the list', () => { e.item.checked = false; saveAndRedraw(e.it, 'todo', 'Back on the list'); })
+        : btn('✓', 'Mark it done', () => { e.item.checked = true; saveAndRedraw(e.it, 'todo', 'Done'); });
+    }
+    if (e.kind === 'remind') {
+      const key = remSched(d) === 'once' ? 'once' : sel;
+      return e.off
+        ? btn('🔔', 'Turn it back on', () => { if (d._ackKey === key) delete d._ackKey; saveAndRedraw(e.it, 'reminder', 'Back on'); })
+        : btn('⏹', 'Turn it off', () => { d._ackKey = key; saveAndRedraw(e.it, 'reminder', 'Turned off'); });
+    }
+    if (e.kind === 'money') {
+      const r = expRem(d);
+      const key = remSched(r) === 'once' ? 'once' : sel;
+      if (e.remOn) {
+        return e.off
+          ? btn('🔔', 'Turn it back on', () => { if (r._ackKey === key) delete r._ackKey; saveAndRedraw(e.it, 'expenses', 'Back on'); })
+          : btn('⏹', 'Turn off this reminder', () => { r._ackKey = key; saveAndRedraw(e.it, 'expenses', 'Turned off'); });
+      }
+      if (e.iou) return btn('✓', 'Mark it settled', () => {
+        d.settled = true; d.settledAt = Date.now(); d.settledBy = 'hand';
+        saveAndRedraw(e.it, 'expenses', 'Settled');
+      });
+    }
+    return null;
   }
   function drawDay() {
     dayEl.innerHTML = '';
@@ -4108,7 +4189,7 @@ async function calendarScreen(sub) {
         h('div', { class: 'main' },
           h('div', { class: 'title' }, e.title),
           e.sub ? h('div', { class: 'meta' }, e.sub) : null),
-        h('div', { class: 'chev' }, '›')));
+        calAction(e) || h('div', { class: 'chev' }, '›')));
     }
     dayEl.appendChild(wrap);
   }
