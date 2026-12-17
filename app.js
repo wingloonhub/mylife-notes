@@ -4001,8 +4001,11 @@ function calEntries(P, dateStr) {
     try { on = calRemindOn(d, dateStr, dt); } catch (e) {}
     if (!on) continue;
     const hm = remSched(d) === 'once' ? String(d.when || '').slice(11, 16) : (d.time || '');
+    /* Turned off for this one occurrence: it was on the day, and you dealt
+       with it, so it reads as done rather than as still waiting. */
+    const handled = d._ackKey === (remSched(d) === 'once' ? 'once' : dateStr);
     out.push({ kind: 'remind', hm, when: hm ? fmtHM(hm) : 'Any time',
-      title: d.title || 'Reminder', sub: remSummary(d), off: false, link: '#/edit/reminder/' + it.id });
+      title: d.title || 'Reminder', sub: remSummary(d), off: handled, link: '#/edit/reminder/' + it.id });
   }
   out.sort((a, b) => (a.hm || '').localeCompare(b.hm || '') || a.title.localeCompare(b.title));
   return out;
@@ -4090,8 +4093,15 @@ async function calendarScreen(sub) {
     }
     const wrap = h('div', { class: 'list' });
     for (const e of list) {
-      const gone = !e.off && calPast(e, sel, Date.now());
-      wrap.appendChild(h('div', { class: 'row cal-row' + (e.off ? ' cancelled-row' : (gone ? ' past-row' : '')), onclick: () => navigate(e.link) },
+      /* Only a scheduled thing is over merely because the clock went past it —
+         the class happened whether or not you did anything. A to-do you have
+         not ticked and a reminder you have not turned off are still outstanding
+         however late it is, so striking those out would tell you they had been
+         dealt with when they have not. Those get flagged as still due instead. */
+      const late = !e.off && calPast(e, sel, Date.now());
+      const gone = late && e.kind === 'sched';
+      const overdue = late && !gone;
+      wrap.appendChild(h('div', { class: 'row cal-row' + (e.off ? ' cancelled-row' : gone ? ' past-row' : overdue ? ' overdue-row' : ''), onclick: () => navigate(e.link) },
         h('div', { class: 'cal-when' },
           h('div', { class: 'cal-t' }, e.when),
           h('div', { class: 'cal-k' }, CAL_KIND[e.kind].emoji)),

@@ -531,11 +531,18 @@ body {
 .warn-line { font-size: 12.5px; line-height: 1.45; color: #ffd27d; background: rgba(255, 180, 60, .09);
   border: 1px solid rgba(255, 180, 60, .28); border-radius: 10px; padding: 8px 10px; margin: 2px 2px 0; }
 
-/* a calendar entry whose time has been and gone — struck through, so a day
-   you are part-way through shows at a glance what is left of it */
+/* a SCHEDULED entry whose time has been and gone — struck through, so a day
+   you are part-way through shows at a glance what is left of it. Only things
+   that happen on their own earn this; see .overdue-row for the rest. */
 .cal-row.past-row { opacity: .55; }
 .cal-row.past-row .title { text-decoration: line-through; }
 .cal-row.past-row .cal-t { text-decoration: line-through; }
+
+/* A to-do or a reminder whose time has gone by while you have not ticked it or
+   turned it off. Deliberately NOT struck through and NOT faded: nothing has
+   been dealt with here, so it is flagged rather than crossed off. */
+.cal-row.overdue-row { box-shadow: inset 3px 0 0 rgba(255, 180, 60, .75); }
+.cal-row.overdue-row .cal-t { color: #ffbe55; font-weight: 700; }
 
 /* Repeats vs One-time, told apart at a glance on a list where both sit together */
 .kind-tag { display: inline-block; font-size: .74em; font-weight: 700; letter-spacing: .03em;
