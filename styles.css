@@ -544,3 +544,12 @@ body {
   background: rgba(10, 11, 26, .72); border: 1px solid var(--line); }
 .cat-card.arranging { cursor: default; outline: 1px dashed rgba(124, 92, 255, .55); outline-offset: -3px; }
 .cat-card.arranging .count { opacity: .5; }
+
+/* The tile you are carrying. It is a copy riding above the page in fixed
+   position, so it follows the finger without the grid underneath it moving. */
+.tile-ghost { position: fixed; z-index: 90; margin: 0; pointer-events: none;
+  transform: scale(1.06); opacity: .97; border-color: var(--accent);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, .55); }
+body.dragging-tile { user-select: none; -webkit-user-select: none; }
+.cat-card.arranging { cursor: grab; }
+body.dragging-tile .cat-card { cursor: grabbing; }

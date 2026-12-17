@@ -3508,6 +3508,31 @@ function homeCount(cat, items) {
   }
 }
 
+/* Where a dragged tile wants to land: the slot whose middle is nearest the finger.
+   Slots are the grid positions captured when the drag began, in page coordinates,
+   so they stay right even while the page scrolls along under the finger. */
+function nearestSlot(slots, x, y) {
+  let best = 0, bestD = Infinity;
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    const dx = x - (s.left + s.w / 2), dy = y - (s.top + s.h / 2);
+    const d = dx * dx + dy * dy;
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
+/* Dragging lifts a tile OUT of where it was and puts it back in somewhere else,
+   pushing everything between along by one. Swapping the two ends instead would
+   leave the tiles in between sitting where they were, which is not what a drag
+   looks like — so this splices rather than swaps. */
+function listMove(arr, from, to) {
+  const out = arr.slice();
+  if (from === to || from < 0 || to < 0 || from >= out.length || to >= out.length) return out;
+  out.splice(to, 0, out.splice(from, 1)[0]);
+  return out;
+}
+
 async function homeScreen() {
   const grid = h('div', { class: 'grid' });
   const uid = (CURRENT && CURRENT.uid) || 'anon';
@@ -3517,17 +3542,19 @@ async function homeScreen() {
   let arranging = false;
   let order = LS.get(orderKey, []);
   let hidden = LS.get(hiddenKey, []);
+  let cards = [];     // the tile elements, in the order they are drawn
+  let keys = [];      // their category keys, same order
+  let drag = null;    // live drag, null when no tile is in the air
+  let swallow = false; // a drag ends with a click; that click must not open anything
 
-  const hint = h('p', null, 'Pick a notebook to open.');
-  const arrangeBtn = h('button', { class: 'iconbtn', title: 'Arrange tiles', onclick: () => {
-    arranging = !arranging;
-    arrangeBtn.textContent = arranging ? '✓' : '⇅';
-    arrangeBtn.title = arranging ? 'Done arranging' : 'Arrange tiles';
-    hint.textContent = arranging
-      ? 'Use ← → to move a tile. Tap ✓ when you are done.'
-      : 'Pick a notebook to open.';
-    buildTiles(hidden);
-  } }, '⇅');
+  const IDLE_HOLD = 420;  // a deliberate press, for when you are just looking at the home screen
+  const BUSY_HOLD = 140;  // you already said you want to rearrange, so barely any wait
+  const TIDY = 'Pick a notebook to open. Hold one to move it.';
+  const BUSY = 'Drag a tile where you want it, or use ← →. Tap ✓ when you are done.';
+
+  const hint = h('p', null, TIDY);
+  const arrangeBtn = h('button', { class: 'iconbtn', title: 'Arrange tiles',
+    onclick: () => setArranging(!arranging) }, '⇅');
 
   const bar = appbar('MyLife Hub', CURRENT && CURRENT.email, {
     action: h('div', { style: { display: 'flex', gap: '8px' } },
@@ -3548,11 +3575,9 @@ async function homeScreen() {
     return list.slice().sort((a, b) => at(a.key) - at(b.key));
   }
 
-  async function move(keys, i, j) {
-    if (j < 0 || j >= keys.length) return;
-    const arr = keys.slice();
-    arr[i] = keys[j]; arr[j] = keys[i];
-    order = arr;
+  async function apply(newKeys) {
+    if (newKeys.join(',') === keys.join(',')) return;
+    order = newKeys;
     LS.set(orderKey, order);   // paint from this immediately; the save can take its time
     buildTiles(hidden);
     try {
@@ -3564,33 +3589,163 @@ async function homeScreen() {
     } catch (e) { toast('⚠ Order not saved — check your connection'); }
   }
 
+  function arrowRow(i) {
+    return h('div', { class: 'arrange-btns' },
+      h('button', { class: 'iconbtn small', type: 'button', title: 'Move earlier',
+        style: { opacity: i === 0 ? '.3' : '1' },
+        onclick: (e) => { e.stopPropagation(); apply(listMove(keys, i, i - 1)); } }, '←'),
+      h('button', { class: 'iconbtn small', type: 'button', title: 'Move later',
+        style: { opacity: i === keys.length - 1 ? '.3' : '1' },
+        onclick: (e) => { e.stopPropagation(); apply(listMove(keys, i, i + 1)); } }, '→'));
+  }
+
+  function setArranging(on) {
+    if (arranging === on) return;
+    arranging = on;
+    arrangeBtn.textContent = on ? '✓' : '⇅';
+    arrangeBtn.title = on ? 'Done arranging' : 'Arrange tiles';
+    hint.textContent = on ? BUSY : TIDY;
+    /* Change the tiles in place rather than redrawing them. A redraw here would
+       throw away the very element the finger is resting on, and the drag with it. */
+    cards.forEach((card, i) => {
+      card.classList.toggle('arranging', on);
+      const row = card.querySelector('.arrange-btns');
+      if (on && !row) card.appendChild(arrowRow(i));
+      if (!on && row) row.remove();
+    });
+  }
+
+  /* ---- picking a tile up and carrying it ---------------------------------- */
+
+  const blockScroll = (e) => { if (drag) e.preventDefault(); };
+
+  function slotRects() {
+    const sx = window.scrollX || 0, sy = window.scrollY || 0;
+    return cards.map(c => {
+      const r = c.getBoundingClientRect();
+      return { left: r.left + sx, top: r.top + sy, w: r.width, h: r.height };
+    });
+  }
+
+  function startDrag(i, cx, cy) {
+    const card = cards[i];
+    if (!card) return;
+    const r = card.getBoundingClientRect();
+    const slots = slotRects();
+    /* What you see move is a copy riding above the page. The real tile stays put
+       and only turns invisible, so the grid never reflows and the slots captured
+       a moment ago stay true for the whole drag. */
+    const ghost = card.cloneNode(true);
+    ghost.classList.add('tile-ghost');
+    ghost.classList.remove('arranging');
+    const gb = ghost.querySelector('.arrange-btns');
+    if (gb) gb.remove();
+    ghost.style.width = r.width + 'px';
+    ghost.style.height = r.height + 'px';
+    document.body.appendChild(ghost);
+    drag = { i: i, card: card, ghost: ghost, slots: slots, keys: keys.slice(),
+             offX: cx - r.left, offY: cy - r.top, cx: cx, cy: cy, edge: 0 };
+    setArranging(true);
+    card.style.visibility = 'hidden';
+    cards.forEach(c => { c.style.transition = 'transform .18s ease'; });
+    document.body.classList.add('dragging-tile');
+    document.addEventListener('touchmove', blockScroll, { passive: false });
+    if (navigator.vibrate) { try { navigator.vibrate(12); } catch (x) {} }
+    dragTo(cx, cy);
+    /* The finger can sit still at the top or bottom of the screen and expect the
+       page to come to it — a pointermove will not fire then, so this ticks along. */
+    drag.edge = setInterval(() => {
+      if (!drag) return;
+      const zone = 92, vh = window.innerHeight;
+      let dy = 0;
+      if (drag.cy < zone) dy = -Math.ceil((zone - drag.cy) / 5);
+      else if (drag.cy > vh - zone) dy = Math.ceil((drag.cy - (vh - zone)) / 5);
+      if (!dy) return;
+      const was = window.scrollY;
+      window.scrollBy(0, dy);
+      if (window.scrollY !== was) dragTo(drag.cx, drag.cy);
+    }, 16);
+  }
+
+  function dragTo(cx, cy) {
+    if (!drag) return;
+    drag.cx = cx; drag.cy = cy;
+    drag.ghost.style.left = (cx - drag.offX) + 'px';
+    drag.ghost.style.top = (cy - drag.offY) + 'px';
+    const want = nearestSlot(drag.slots, cx + (window.scrollX || 0), cy + (window.scrollY || 0));
+    if (want === drag.i) return;
+    drag.keys = listMove(drag.keys, drag.i, want);
+    drag.i = want;
+    // slide every other tile to the slot it would hold if you let go now
+    drag.keys.forEach((k, p) => {
+      const home = keys.indexOf(k);
+      const el = cards[home];
+      if (!el) return;
+      const a = drag.slots[home], b = drag.slots[p];
+      el.style.transform = (p === home) ? '' : 'translate(' + (b.left - a.left) + 'px,' + (b.top - a.top) + 'px)';
+    });
+  }
+
+  function endDrag(commit) {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    if (d.edge) clearInterval(d.edge);
+    d.ghost.remove();
+    d.card.style.visibility = '';
+    cards.forEach(c => { c.style.transition = ''; c.style.transform = ''; });
+    document.body.classList.remove('dragging-tile');
+    document.removeEventListener('touchmove', blockScroll);
+    swallow = true;
+    setTimeout(() => { swallow = false; }, 350);
+    if (commit) apply(d.keys);
+  }
+
+  function armCard(card, i) {
+    let hold = null, sx = 0, sy = 0, pid = null;
+    const clear = () => { if (hold) { clearTimeout(hold); hold = null; } };
+    card.addEventListener('pointerdown', (e) => {
+      if (drag || e.button) return;
+      pid = e.pointerId; sx = e.clientX; sy = e.clientY;
+      const atX = e.clientX, atY = e.clientY;
+      hold = setTimeout(() => {
+        hold = null;
+        try { card.setPointerCapture(pid); } catch (x) {}
+        startDrag(i, atX, atY);
+      }, arranging ? BUSY_HOLD : IDLE_HOLD);
+    });
+    card.addEventListener('pointermove', (e) => {
+      if (drag) { dragTo(e.clientX, e.clientY); return; }
+      // a finger that travels before the hold is up is scrolling the page, not lifting a tile
+      if (hold && (Math.abs(e.clientX - sx) > 10 || Math.abs(e.clientY - sy) > 10)) clear();
+    });
+    card.addEventListener('pointerup', () => { clear(); endDrag(true); });
+    card.addEventListener('pointercancel', () => { clear(); endDrag(false); });
+    card.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
+
   // INSTANT paint: draw the tiles from a local snapshot (hidden set + order + last-known counts)
   // with zero network waits, then refresh in the background.
   function buildTiles(hiddenArr) {
     drawnHidden = (hiddenArr || []).slice().sort().join(',');
     grid.innerHTML = '';
+    cards = [];
     // Calendar isn't a notebook — it reads across them, so it sits on top and can't be hidden or moved
     grid.appendChild(h('div', { class: 'cat-card cal-card', onclick: () => { if (!arranging) navigate('#/calendar'); } },
       h('div', { class: 'emoji' }, '📆'),
       h('div', null, h('div', { class: 'name' }, 'Calendar'),
         h('div', { class: 'count' }, 'Your schedule, to-do ETAs & reminders by date'))));
     const list = ordered(CATS.filter(x => !x.hidden && !(hiddenArr || []).includes(x.key)));
-    const keys = list.map(c => c.key);
+    keys = list.map(c => c.key);
     list.forEach((c, i) => {
       const card = h('div', { class: 'cat-card' + (arranging ? ' arranging' : ''),
-        onclick: () => { if (!arranging) navigate('#/cat/' + c.key); } },
+        onclick: () => { if (!arranging && !swallow) navigate('#/cat/' + c.key); } },
         h('div', { class: 'emoji' }, c.emoji),
         h('div', null, h('div', { class: 'name' }, c.name), h('div', { class: 'count' }, countCache[c.key] || '…')));
-      if (arranging) {
-        card.appendChild(h('div', { class: 'arrange-btns' },
-          h('button', { class: 'iconbtn small', type: 'button', title: 'Move earlier',
-            style: { opacity: i === 0 ? '.3' : '1' },
-            onclick: (e) => { e.stopPropagation(); move(keys, i, i - 1); } }, '←'),
-          h('button', { class: 'iconbtn small', type: 'button', title: 'Move later',
-            style: { opacity: i === keys.length - 1 ? '.3' : '1' },
-            onclick: (e) => { e.stopPropagation(); move(keys, i, i + 1); } }, '→')));
-      }
+      if (arranging) card.appendChild(arrowRow(i));
       grid.appendChild(card);
+      cards.push(card);
+      armCard(card, i);
       if (c.key === 'worldcup') { card.querySelector('.count').textContent = 'Live scores & tables'; return; }
       DB.listItems(c.key).then(items => {
         const txt = homeCount(c.key, items);
@@ -3603,6 +3758,7 @@ async function homeScreen() {
   buildTiles(hidden);
   // background: reconcile hidden set and order with real Settings (rebuild only if either moved)
   DB.getSettings().then(s => {
+    if (drag) return;   // never redraw the grid out from under a tile in the air
     const hs = Array.isArray(s.hiddenCats) ? s.hiddenCats : [];
     const od = Array.isArray(s.catOrder) ? s.catOrder : [];
     LS.set(hiddenKey, hs);
@@ -3614,7 +3770,6 @@ async function homeScreen() {
     if (hs.slice().sort().join(',') !== drawnHidden || orderMoved) buildTiles(hs);
   }).catch(() => {});
 }
-
 /* ============================================================
    CALENDAR — one month view that lays out everything with a date:
    My Schedule cards (one-time, multi-day and every recurrence),
