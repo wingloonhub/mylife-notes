@@ -2464,16 +2464,28 @@ function checklistView(item, key, cat, title) {
   const items = data[key] || [];
   const titleEl = h('div', { class: 'section-title' }, title + ' (' + items.filter(i => i.checked).length + '/' + items.length + ')');
   const card = h('div', { class: 'detail-card' }, titleEl);
+  const doneTxt = (it) => {
+    if (!it.checkedAt) return '';
+    const day = localDateStr(new Date(it.checkedAt));
+    return 'Done ' + fmtDate(day) + (it.eta && it.eta !== day ? ' · ' + calLateTxt(it.eta, day).replace(' late', ' after it was due') : '');
+  };
   items.forEach(it => {
     const cb = h('div', { class: 'cb' + (it.checked ? ' on' : '') });
+    const doneEl = h('div', { class: 'px done-at' }, it.checked ? doneTxt(it) : '');
+    doneEl.style.display = doneEl.textContent ? '' : 'none';
     const row = h('div', { class: 'check-row' + (it.checked ? ' done' : '') },
       cb,
       h('div', { class: 'ttl' }, it.name || '', (it.qty ? h('span', { class: 'qtytag' }, ' ×' + it.qty) : null),
-        it.eta ? h('div', { class: 'px' }, 'Due ' + fmtDate(it.eta)) : null));
+        it.eta ? h('div', { class: 'px' }, 'Due ' + fmtDate(it.eta)) : null,
+        doneEl));
     cb.onclick = async () => {
       it.checked = !it.checked;
+      // when, not just whether — a thing ticked days after it was due says so
+      if (it.checked) it.checkedAt = Date.now(); else delete it.checkedAt;
       row.classList.toggle('done', it.checked);
       cb.classList.toggle('on', it.checked);
+      doneEl.textContent = it.checked ? doneTxt(it) : '';
+      doneEl.style.display = doneEl.textContent ? '' : 'none';
       titleEl.textContent = title + ' (' + items.filter(i => i.checked).length + '/' + items.length + ')';
       try { await DB.saveItem(item); } catch (e) {}
     };
@@ -2751,6 +2763,10 @@ function remAcked(d, key) {
   if (d._ackKey === key) return true;
   return Array.isArray(d._acks) && d._acks.indexOf(key) >= 0;
 }
+function remAckAt(d, key) {
+  const at = d && d._ackAt;
+  return (at && typeof at === 'object' && at[key]) || 0;
+}
 function remAck(d, key, on) {
   if (!key) return;
   let list = Array.isArray(d._acks) ? d._acks.slice() : [];
@@ -2759,6 +2775,12 @@ function remAck(d, key, on) {
   if (on) list.push(key);
   if (list.length > 24) list = list.slice(-24);   // two years of months is far more than anyone needs
   if (list.length) d._acks = list; else delete d._acks;
+  /* and when each was turned off, so a card can say so afterwards. Pruned to
+     the same keys as the list above, so it cannot quietly grow for ever. */
+  const at = (d._ackAt && typeof d._ackAt === 'object') ? Object.assign({}, d._ackAt) : {};
+  if (on) at[key] = Date.now(); else delete at[key];
+  for (const k of Object.keys(at)) if (list.indexOf(k) < 0) delete at[k];
+  if (Object.keys(at).length) d._ackAt = at; else delete d._ackAt;
   if (on) d._ackKey = key;
   else if (d._ackKey === key) {
     if (list.length) d._ackKey = list[list.length - 1]; else delete d._ackKey;
@@ -2833,7 +2855,7 @@ async function renderReminderScreen(listEl, items, sub) {
       const toggle = h('button', { class: 'btn small ' + (d.active === false ? 'secondary' : ''), type: 'button', onclick: async (e) => {
         e.stopPropagation();
         d.active = d.active === false ? true : false;
-        if (d.active) { delete d._ackKey; delete d._acks; delete d.offAt; } // re-enabling clears every stop + the 24h timer
+        if (d.active) { delete d._ackKey; delete d._acks; delete d._ackAt; delete d.offAt; } // re-enabling clears every stop
         else if (remSched(d) === 'once') d.offAt = Date.now(); // turned off → start the 24h auto-clear
         try { await DB.saveItem(it); } catch (x) {}
         refresh();
@@ -4058,6 +4080,19 @@ function calCarried(P, todayStr) {
   return out;
 }
 
+/* When something was dealt with, worded for what is worth knowing: the clock
+   time if it happened on the day it was for, otherwise the DAY — because what
+   you want to see on a 17 Dec row you ticked on the 18th is "18 Dec". */
+function calDoneAt(ms, on) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  if (isNaN(d.getTime())) return '';
+  const day = localDateStr(d);
+  if (day !== on) return fmtDate(day);
+  const p = n => String(n).padStart(2, '0');
+  return fmtHM(p(d.getHours()) + ':' + p(d.getMinutes()));
+}
+
 /* everything happening on one date, earliest first (untimed entries lead) */
 function calEntries(P, dateStr) {
   const [y, m, dd] = dateStr.split('-').map(Number);
@@ -4090,7 +4125,9 @@ function calEntries(P, dateStr) {
       const hm = d.remindTime || '';
       out.push({ it, item: t, kind: 'todo', on: dateStr, key: dateStr, hm, when: hm ? fmtHM(hm) : 'ETA',
         title: t.name || 'To-do',
-        sub: 'ETA · ' + (d.title || 'To-Do List') + (hm ? ' · reminds ' + fmtHM(hm) : ' · no reminder time set'),
+        sub: ['ETA · ' + (d.title || 'To-Do List') + (hm ? ' · reminds ' + fmtHM(hm) : ' · no reminder time set'),
+              t.checked && calDoneAt(t.checkedAt, dateStr) ? 'done ' + calDoneAt(t.checkedAt, dateStr) : ''
+             ].filter(Boolean).join(' · '),
         off: !!t.checked, link: '#/edit/todo/' + it.id });
     }
   }
@@ -4105,7 +4142,11 @@ function calEntries(P, dateStr) {
        with it, so it reads as done rather than as still waiting. */
     const handled = remAcked(d, remSched(d) === 'once' ? 'once' : dateStr);
     out.push({ it, kind: 'remind', on: dateStr, key: remSched(d) === 'once' ? 'once' : dateStr, hm, when: hm ? fmtHM(hm) : 'Any time',
-      title: d.title || 'Reminder', sub: remSummary(d), off: handled, link: '#/edit/reminder/' + it.id });
+      title: d.title || 'Reminder',
+      sub: [remSummary(d), handled && calDoneAt(remAckAt(d, remSched(d) === 'once' ? 'once' : dateStr), dateStr)
+              ? 'turned off ' + calDoneAt(remAckAt(d, remSched(d) === 'once' ? 'once' : dateStr), dateStr) : ''
+           ].filter(Boolean).join(' · '),
+      off: handled, link: '#/edit/reminder/' + it.id });
   }
   /* Money has dates of its own and they were missing here: the day a bill's
      reminder goes off, and the day money owed is meant to come back. Settled
@@ -4125,10 +4166,13 @@ function calEntries(P, dateStr) {
     const hm = remOn ? (remSched(r) === 'once' ? String(r.when || '').slice(11, 16) : (r.time || '')) : '';
     const amt = fmtMYR(left);
     const money = (!iou && d.varies) ? '≈ ' + amt : amt;
+    const remKey = remSched(r) === 'once' ? 'once' : dateStr;
+    const offTxt = remOn && remAcked(r, remKey) && calDoneAt(remAckAt(r, remKey), dateStr)
+      ? 'turned off ' + calDoneAt(remAckAt(r, remKey), dateStr) : '';
     const sub = iou
       ? [(d.dir === 'owed' ? 'owes you ' : 'you owe ') + money, d.what,
-         dueOn ? 'pay back by this date' : 'reminder'].filter(Boolean).join(' · ')
-      : [money + ' a month', d.expCat, 'reminder'].filter(Boolean).join(' · ');
+         dueOn ? 'pay back by this date' : 'reminder', offTxt].filter(Boolean).join(' · ')
+      : [money + ' a month', d.expCat, 'reminder', offTxt].filter(Boolean).join(' · ');
     out.push({ it, kind: 'money', iou, remOn, dueOn, on: dateStr,
       key: remSched(r) === 'once' ? 'once' : dateStr, hm,
       when: hm ? fmtHM(hm) : (dueOn ? 'Due' : 'Any time'),
@@ -4242,9 +4286,9 @@ async function calendarScreen(sub) {
     const offSaid = ahead ? 'Off for that day' : 'Turned off';
     if (e.kind === 'todo' && e.item) {
       return e.off
-        ? btn('↺', 'Put it back on the list', () => { e.item.checked = false; saveAndRedraw(e.it, 'todo', 'Back on the list'); })
+        ? btn('↺', 'Put it back on the list', () => { e.item.checked = false; delete e.item.checkedAt; saveAndRedraw(e.it, 'todo', 'Back on the list'); })
         : btn('✓', ahead ? 'Done already — tick it off' : 'Mark it done',
-              () => { e.item.checked = true; saveAndRedraw(e.it, 'todo', 'Done'); });
+              () => { e.item.checked = true; e.item.checkedAt = Date.now(); saveAndRedraw(e.it, 'todo', 'Done'); });
     }
     if (e.kind === 'remind') {
       const key = e.key || (remSched(d) === 'once' ? 'once' : on);
@@ -6077,7 +6121,7 @@ let _prefill = null;
 function duplicateMySched(it) {
   const d = JSON.parse(JSON.stringify(it.data || {}));
   // reminder bookkeeping belongs to the original — a copy carrying it would skip its own reminders
-  ['_notifiedFor', '_notifiedHalf', '_notifiedEnd', '_notifiedEnd2', '_ackKey', '_acks'].forEach(k => delete d[k]);
+  ['_notifiedFor', '_notifiedHalf', '_notifiedEnd', '_notifiedEnd2', '_ackKey', '_acks', '_ackAt'].forEach(k => delete d[k]);
   d.done = false;       // reminders on, even if the original was silenced with 🔕
   d.archived = false;
   delete d.sharedWith;  // the copy starts private

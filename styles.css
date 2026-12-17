@@ -289,6 +289,11 @@ body {
 .check-row.done .ttl { text-decoration: line-through; color: var(--muted); }
 .check-row .ttl { flex: 1; font-weight: 600; }
 .check-row .px { color: var(--muted); font-size: 13px; }
+/* The small lines under a checklist item — when it is due, when it was actually
+   ticked — are facts ABOUT the item, not part of its name, so the strikethrough
+   that crosses off a done item has no business crossing them out too. */
+.check-row.done .ttl .px { text-decoration: none; }
+.check-row .px.done-at { color: var(--green); }
 /* Shopping (things to buy) */
 .buy-add { display: flex; gap: 8px; margin-bottom: 14px; }
 .buy-add input { flex: 1; min-width: 0; }
