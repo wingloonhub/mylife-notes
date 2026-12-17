@@ -3510,48 +3510,108 @@ function homeCount(cat, items) {
 
 async function homeScreen() {
   const grid = h('div', { class: 'grid' });
+  const uid = (CURRENT && CURRENT.uid) || 'anon';
+  const hiddenKey = 'mln_hidden_' + uid, countKey = 'mln_homecounts_' + uid, orderKey = 'mln_order_' + uid;
+  const countCache = LS.get(countKey, {});
+  let drawnHidden = null;
+  let arranging = false;
+  let order = LS.get(orderKey, []);
+  let hidden = LS.get(hiddenKey, []);
+
+  const hint = h('p', null, 'Pick a notebook to open.');
+  const arrangeBtn = h('button', { class: 'iconbtn', title: 'Arrange tiles', onclick: () => {
+    arranging = !arranging;
+    arrangeBtn.textContent = arranging ? '✓' : '⇅';
+    arrangeBtn.title = arranging ? 'Done arranging' : 'Arrange tiles';
+    hint.textContent = arranging
+      ? 'Use ← → to move a tile. Tap ✓ when you are done.'
+      : 'Pick a notebook to open.';
+    buildTiles(hidden);
+  } }, '⇅');
+
   const bar = appbar('MyLife Hub', CURRENT && CURRENT.email, {
     action: h('div', { style: { display: 'flex', gap: '8px' } },
+      arrangeBtn,
       h('button', { class: 'iconbtn', title: 'Settings', onclick: () => navigate('#/settings') }, '⚙'),
       h('button', { class: 'iconbtn', title: 'Log out', onclick: () => Auth.signOut() }, '⎋'))
   });
   const body = h('div', null,
-    h('div', { class: 'hello' }, h('h2', null, 'Hello 👋'), h('p', null, 'Pick a notebook to open.')),
+    h('div', { class: 'hello' }, h('h2', null, 'Hello 👋'), hint),
     grid);
   mount(screen(bar, body));
-  // INSTANT paint: draw the tiles from a local snapshot (hidden set + last-known counts) with zero
-  // network waits, then refresh both in the background. This is why the hub no longer "hangs" on open.
-  const uid = (CURRENT && CURRENT.uid) || 'anon';
-  const hiddenKey = 'mln_hidden_' + uid, countKey = 'mln_homecounts_' + uid;
-  const countCache = LS.get(countKey, {});
-  let drawnHidden = null;
+
+  /* Tiles you have arranged come first, in your order. Anything the app gains
+     later has no place in that list, so it falls in after them rather than
+     jumping to the front of a layout you chose. */
+  function ordered(list) {
+    const at = k => { const i = order.indexOf(k); return i < 0 ? 1e9 : i; };
+    return list.slice().sort((a, b) => at(a.key) - at(b.key));
+  }
+
+  async function move(keys, i, j) {
+    if (j < 0 || j >= keys.length) return;
+    const arr = keys.slice();
+    arr[i] = keys[j]; arr[j] = keys[i];
+    order = arr;
+    LS.set(orderKey, order);   // paint from this immediately; the save can take its time
+    buildTiles(hidden);
+    try {
+      /* Settings is ONE document and saveSettings replaces it whole, so write
+         the order into a copy of what is already there. Saving { catOrder }
+         on its own would take the Telegram token and the rest down with it. */
+      const s = await DB.getSettings();
+      await DB.saveSettings(Object.assign({}, s, { catOrder: order }));
+    } catch (e) { toast('⚠ Order not saved — check your connection'); }
+  }
+
+  // INSTANT paint: draw the tiles from a local snapshot (hidden set + order + last-known counts)
+  // with zero network waits, then refresh in the background.
   function buildTiles(hiddenArr) {
     drawnHidden = (hiddenArr || []).slice().sort().join(',');
     grid.innerHTML = '';
-    // Calendar isn't a notebook — it reads across them, so it sits on top and can't be hidden
-    grid.appendChild(h('div', { class: 'cat-card cal-card', onclick: () => navigate('#/calendar') },
+    // Calendar isn't a notebook — it reads across them, so it sits on top and can't be hidden or moved
+    grid.appendChild(h('div', { class: 'cat-card cal-card', onclick: () => { if (!arranging) navigate('#/calendar'); } },
       h('div', { class: 'emoji' }, '📆'),
       h('div', null, h('div', { class: 'name' }, 'Calendar'),
         h('div', { class: 'count' }, 'Your schedule, to-do ETAs & reminders by date'))));
-    for (const c of CATS.filter(x => !x.hidden && !(hiddenArr || []).includes(x.key))) {
-      const card = h('div', { class: 'cat-card', onclick: () => navigate('#/cat/' + c.key) },
+    const list = ordered(CATS.filter(x => !x.hidden && !(hiddenArr || []).includes(x.key)));
+    const keys = list.map(c => c.key);
+    list.forEach((c, i) => {
+      const card = h('div', { class: 'cat-card' + (arranging ? ' arranging' : ''),
+        onclick: () => { if (!arranging) navigate('#/cat/' + c.key); } },
         h('div', { class: 'emoji' }, c.emoji),
         h('div', null, h('div', { class: 'name' }, c.name), h('div', { class: 'count' }, countCache[c.key] || '…')));
+      if (arranging) {
+        card.appendChild(h('div', { class: 'arrange-btns' },
+          h('button', { class: 'iconbtn small', type: 'button', title: 'Move earlier',
+            style: { opacity: i === 0 ? '.3' : '1' },
+            onclick: (e) => { e.stopPropagation(); move(keys, i, i - 1); } }, '←'),
+          h('button', { class: 'iconbtn small', type: 'button', title: 'Move later',
+            style: { opacity: i === keys.length - 1 ? '.3' : '1' },
+            onclick: (e) => { e.stopPropagation(); move(keys, i, i + 1); } }, '→')));
+      }
       grid.appendChild(card);
-      if (c.key === 'worldcup') { card.querySelector('.count').textContent = 'Live scores & tables'; continue; }
+      if (c.key === 'worldcup') { card.querySelector('.count').textContent = 'Live scores & tables'; return; }
       DB.listItems(c.key).then(items => {
         const txt = homeCount(c.key, items);
-        card.querySelector('.count').textContent = txt;
+        const el = card.querySelector('.count');
+        if (el) el.textContent = txt;
         countCache[c.key] = txt; LS.set(countKey, countCache);
       }).catch(() => {});
-    }
+    });
   }
-  buildTiles(LS.get(hiddenKey, []));
-  // background: reconcile the hidden set with real Settings (only rebuilds if it actually changed)
+  buildTiles(hidden);
+  // background: reconcile hidden set and order with real Settings (rebuild only if either moved)
   DB.getSettings().then(s => {
     const hs = Array.isArray(s.hiddenCats) ? s.hiddenCats : [];
+    const od = Array.isArray(s.catOrder) ? s.catOrder : [];
     LS.set(hiddenKey, hs);
-    if (hs.slice().sort().join(',') !== drawnHidden) buildTiles(hs);
+    hidden = hs;
+    let orderMoved = false;
+    // An empty list from the server means "never arranged", which must not wipe
+    // an order made on this device while it was offline.
+    if (od.length && od.join(',') !== order.join(',')) { order = od; LS.set(orderKey, od); orderMoved = true; }
+    if (hs.slice().sort().join(',') !== drawnHidden || orderMoved) buildTiles(hs);
   }).catch(() => {});
 }
 

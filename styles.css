@@ -536,3 +536,11 @@ body {
 .kind-tag.pause { background: rgba(255, 110, 110, .16); color: #ff8a8a; border: 1px solid rgba(255, 110, 110, .34); }
 .kind-tag.brk { background: rgba(255, 180, 60, .14); color: #ffbe55; border: 1px solid rgba(255, 180, 60, .30); }
 .resting-row { opacity: .72; }
+
+/* Arrange mode on the home grid: the tile stays itself, with the two controls
+   tucked into its corner rather than a separate editing screen. */
+.arrange-btns { position: absolute; top: 8px; right: 8px; display: flex; gap: 5px; z-index: 2; }
+.arrange-btns .iconbtn { width: 30px; height: 30px; font-size: 15px; padding: 0;
+  background: rgba(10, 11, 26, .72); border: 1px solid var(--line); }
+.cat-card.arranging { cursor: default; outline: 1px dashed rgba(124, 92, 255, .55); outline-offset: -3px; }
+.cat-card.arranging .count { opacity: .5; }
