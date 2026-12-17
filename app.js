@@ -2739,10 +2739,35 @@ function remOccur(d, now) {
   const prevM = occ(m === 0 ? y - 1 : y, m === 0 ? 11 : m - 1);
   return { cur: { startMs: prevM, key: keyOf(prevM) }, next: thisM };
 }
+/* Which occurrences you have already dealt with.
+   There used to be one _ackKey, which was enough while you could only turn off
+   the one that was going off right now. You can now turn off a month you can
+   see coming, and with a single field, turning off January would have quietly
+   lifted December's and set it nagging again. _acks holds them all; _ackKey is
+   still written and still read, so cards saved before this, and the sender
+   until it is deployed, go on working unchanged. */
+function remAcked(d, key) {
+  if (!key) return false;
+  if (d._ackKey === key) return true;
+  return Array.isArray(d._acks) && d._acks.indexOf(key) >= 0;
+}
+function remAck(d, key, on) {
+  if (!key) return;
+  let list = Array.isArray(d._acks) ? d._acks.slice() : [];
+  if (d._ackKey && list.indexOf(d._ackKey) < 0) list.push(d._ackKey);   // fold in the old single field
+  list = list.filter(k => k !== key);
+  if (on) list.push(key);
+  if (list.length > 24) list = list.slice(-24);   // two years of months is far more than anyone needs
+  if (list.length) d._acks = list; else delete d._acks;
+  if (on) d._ackKey = key;
+  else if (d._ackKey === key) {
+    if (list.length) d._ackKey = list[list.length - 1]; else delete d._ackKey;
+  }
+}
 function remNagging(d, now) {
   if (d.active === false) return false;
   const { cur } = remOccur(d, now);
-  return !!(cur && d._ackKey !== cur.key);
+  return !!(cur && !remAcked(d, cur.key));
 }
 /* "since Tue 16 Dec" — only once it has been asking a while, so a reminder that
    has been ignored overnight says so rather than looking like it just went off. */
@@ -2797,7 +2822,7 @@ async function renderReminderScreen(listEl, items, sub) {
       const off = h('button', { class: 'btn small danger', type: 'button', onclick: async (e) => {
         e.stopPropagation();
         const cur = remOccur(d, Date.now()).cur;
-        if (cur) d._ackKey = cur.key;
+        if (cur) remAck(d, cur.key, true);
         if (remSched(d) === 'once') { d.active = false; d.offAt = Date.now(); } // one-time: done — clears in 24h
         try { await DB.saveItem(it); } catch (x) {}
         toast(remSched(d) === 'once' ? 'Turned off — clears in 24h' : 'Turned off until next time'); refresh();
@@ -2808,7 +2833,7 @@ async function renderReminderScreen(listEl, items, sub) {
       const toggle = h('button', { class: 'btn small ' + (d.active === false ? 'secondary' : ''), type: 'button', onclick: async (e) => {
         e.stopPropagation();
         d.active = d.active === false ? true : false;
-        if (d.active) { delete d._ackKey; delete d.offAt; } // re-enabling clears the stop + the 24h timer
+        if (d.active) { delete d._ackKey; delete d._acks; delete d.offAt; } // re-enabling clears every stop + the 24h timer
         else if (remSched(d) === 'once') d.offAt = Date.now(); // turned off → start the 24h auto-clear
         try { await DB.saveItem(it); } catch (x) {}
         refresh();
@@ -3960,6 +3985,79 @@ function calPast(e, dateStr, nowMs) {
   at.setHours(Number(t.slice(0, 2)), Number(t.slice(3, 5)), 0, 0);
   return at.getTime() <= nowMs;
 }
+/* Something you never dealt with does not stay behind on the day it was for.
+   An unticked to-do, a reminder still asking, money still owed: they follow you
+   onto today, saying which day they were for and how late they have got, so
+   today's list is what is actually outstanding rather than a tidy blank while
+   three things sit stranded on a date you have to go back and find.
+   They keep the key of the day they belong to, so turning one off from here
+   turns off THAT day — exactly as if you had gone back to it. */
+const CAL_CARRY_BACK = 400;   // how far back to look for strays, so a long-dead card cannot haunt today forever
+function calLateTxt(from, today) {
+  const n = Math.round((new Date(today + 'T00:00') - new Date(from + 'T00:00')) / 86400000);
+  return n <= 0 ? '' : (n === 1 ? '1 day late' : n + ' days late');
+}
+function calCarried(P, todayStr) {
+  const out = [];
+  const now = Date.now();
+  const floor = localDateStr(new Date(now - CAL_CARRY_BACK * 86400000));
+  const usable = s => /^\d{4}-\d{2}-\d{2}$/.test(s || '') && s < todayStr && s >= floor;
+  const tag = on => ['was ' + fmtDate(on), calLateTxt(on, todayStr)].filter(Boolean).join(' · ');
+
+  for (const it of P.todo) {
+    const d = it.data || {};
+    for (const t of (d.items || [])) {
+      if (t.checked || !usable(t.eta)) continue;
+      const hm = d.remindTime || '';
+      out.push({ it, item: t, kind: 'todo', carried: true, on: t.eta, key: t.eta, hm,
+        when: hm ? fmtHM(hm) : 'ETA', title: t.name || 'To-do',
+        sub: 'ETA · ' + (d.title || 'To-Do List') + ' · ' + tag(t.eta),
+        off: false, link: '#/edit/todo/' + it.id });
+    }
+  }
+  for (const it of P.remind) {
+    const d = it.data || {};
+    // remNagging is already "going off and not turned off", and no longer gives up after a day
+    if (d.active === false || !remNagging(d, now)) continue;
+    const cur = remOccur(d, now).cur;
+    if (!cur) continue;
+    const on = remSched(d) === 'once' ? String(d.when || '').slice(0, 10) : localDateStr(new Date(cur.startMs));
+    if (!usable(on)) continue;
+    const hm = remSched(d) === 'once' ? String(d.when || '').slice(11, 16) : (d.time || '');
+    out.push({ it, kind: 'remind', carried: true, on, key: cur.key, hm,
+      when: hm ? fmtHM(hm) : 'Any time', title: d.title || 'Reminder',
+      sub: remSummary(d) + ' · ' + tag(on),
+      off: false, link: '#/edit/reminder/' + it.id });
+  }
+  for (const it of P.money) {
+    const d = it.data || {};
+    const iou = d.kind === 'iou';
+    if (iou ? d.settled : d.stopped) continue;
+    const left = iou ? expLeft(d) : (parseFloat(d.amount) || 0);
+    if (iou && left <= 0) continue;
+    const r = expRem(d);
+    const cur = (d.remind && remNagging(r, now)) ? remOccur(r, now).cur : null;
+    const remAt = cur ? (remSched(r) === 'once' ? String(r.when || '').slice(0, 10) : localDateStr(new Date(cur.startMs))) : '';
+    const remLate = usable(remAt);
+    const dueLate = iou && usable(d.due);
+    if (!remLate && !dueLate) continue;
+    // one row per card: whichever of the two went by first is the day it is late from
+    const on = (remLate && dueLate) ? (d.due < remAt ? d.due : remAt) : (remLate ? remAt : d.due);
+    const amt = fmtMYR(left);
+    const money = (!iou && d.varies) ? '≈ ' + amt : amt;
+    const hm = remLate ? (remSched(r) === 'once' ? String(r.when || '').slice(11, 16) : (r.time || '')) : '';
+    out.push({ it, kind: 'money', carried: true, iou, remOn: remLate, dueOn: dueLate, on,
+      key: remLate ? cur.key : '', hm,
+      when: hm ? fmtHM(hm) : 'Due', title: iou ? (d.person || 'Someone') : (d.title || 'Expense'),
+      sub: (iou ? [(d.dir === 'owed' ? 'owes you ' : 'you owe ') + money, d.what]
+                : [money + ' a month', d.expCat]).concat([tag(on)]).filter(Boolean).join(' · '),
+      off: false, link: '#/view/expenses/' + it.id });
+  }
+  // oldest first: the thing you have been putting off longest is the thing to see first
+  out.sort((a, b) => a.on.localeCompare(b.on) || (a.hm || '').localeCompare(b.hm || '') || a.title.localeCompare(b.title));
+  return out;
+}
+
 /* everything happening on one date, earliest first (untimed entries lead) */
 function calEntries(P, dateStr) {
   const [y, m, dd] = dateStr.split('-').map(Number);
@@ -3980,7 +4078,7 @@ function calEntries(P, dateStr) {
     } else {
       when = d.time ? fmtHM(d.time) + (d.end ? '–' + fmtHM(d.end) : '') : 'All day';
     }
-    out.push({ it: c.it, kind: 'sched', hm, when, endHm: spans ? '' : (d.end || ''),
+    out.push({ it: c.it, kind: 'sched', on: dateStr, hm, when, endHm: spans ? '' : (d.end || ''),
       title: d.title || (trip ? 'Trip' : 'Schedule'),
       sub: [d.schedType === 'recur' ? '🔁 ' + myschedFreqLabel(d) : null, d.location].filter(Boolean).join(' · '),
       off: !!d.done, link: '#/view/mysched/' + c.it.id });
@@ -3990,7 +4088,7 @@ function calEntries(P, dateStr) {
     for (const t of (d.items || [])) {
       if (t.eta !== dateStr) continue;
       const hm = d.remindTime || '';
-      out.push({ it, item: t, kind: 'todo', hm, when: hm ? fmtHM(hm) : 'ETA',
+      out.push({ it, item: t, kind: 'todo', on: dateStr, key: dateStr, hm, when: hm ? fmtHM(hm) : 'ETA',
         title: t.name || 'To-do',
         sub: 'ETA · ' + (d.title || 'To-Do List') + (hm ? ' · reminds ' + fmtHM(hm) : ' · no reminder time set'),
         off: !!t.checked, link: '#/edit/todo/' + it.id });
@@ -4005,8 +4103,8 @@ function calEntries(P, dateStr) {
     const hm = remSched(d) === 'once' ? String(d.when || '').slice(11, 16) : (d.time || '');
     /* Turned off for this one occurrence: it was on the day, and you dealt
        with it, so it reads as done rather than as still waiting. */
-    const handled = d._ackKey === (remSched(d) === 'once' ? 'once' : dateStr);
-    out.push({ it, kind: 'remind', hm, when: hm ? fmtHM(hm) : 'Any time',
+    const handled = remAcked(d, remSched(d) === 'once' ? 'once' : dateStr);
+    out.push({ it, kind: 'remind', on: dateStr, key: remSched(d) === 'once' ? 'once' : dateStr, hm, when: hm ? fmtHM(hm) : 'Any time',
       title: d.title || 'Reminder', sub: remSummary(d), off: handled, link: '#/edit/reminder/' + it.id });
   }
   /* Money has dates of its own and they were missing here: the day a bill's
@@ -4031,11 +4129,12 @@ function calEntries(P, dateStr) {
       ? [(d.dir === 'owed' ? 'owes you ' : 'you owe ') + money, d.what,
          dueOn ? 'pay back by this date' : 'reminder'].filter(Boolean).join(' · ')
       : [money + ' a month', d.expCat, 'reminder'].filter(Boolean).join(' · ');
-    out.push({ it, kind: 'money', iou, remOn, dueOn, hm,
+    out.push({ it, kind: 'money', iou, remOn, dueOn, on: dateStr,
+      key: remSched(r) === 'once' ? 'once' : dateStr, hm,
       when: hm ? fmtHM(hm) : (dueOn ? 'Due' : 'Any time'),
       title: iou ? (d.person || 'Someone') : (d.title || 'Expense'),
       sub: sub,
-      off: remOn && r._ackKey === (remSched(r) === 'once' ? 'once' : dateStr),
+      off: remOn && remAcked(r, remSched(r) === 'once' ? 'once' : dateStr),
       link: '#/view/expenses/' + it.id });
   }
   out.sort((a, b) => (a.hm || '').localeCompare(b.hm || '') || a.title.localeCompare(b.title));
@@ -4054,9 +4153,16 @@ async function calendarScreen(sub) {
     DB.listItems('expenses').catch(() => [])
   ]);
   store.sched = got[0]; store.todo = got[1]; store.remind = got[2]; store.money = got[3];
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const todayStr = localDateStr(today);
   let P = calPrep(store);
   let cache = new Map();                              // date → entries, built once per visit
-  const entriesFor = ds => { if (!cache.has(ds)) cache.set(ds, calEntries(P, ds)); return cache.get(ds); };
+  const entriesFor = ds => {
+    if (!cache.has(ds)) cache.set(ds, ds === todayStr
+      ? calCarried(P, ds).concat(calEntries(P, ds))   // strays first: they have waited longest
+      : calEntries(P, ds));
+    return cache.get(ds);
+  };
   /* Ticking something off here has to change the dots on the month as well as
      the row you tapped, so the day cache is thrown away and both are redrawn. */
   async function saveAndRedraw(it, cat, msg) {
@@ -4072,8 +4178,6 @@ async function calendarScreen(sub) {
     drawMonth(); drawDay();
   }
 
-  const today = new Date(); today.setHours(0, 0, 0, 0);
-  const todayStr = localDateStr(today);
   let sel = /^\d{4}-\d{2}-\d{2}$/.test(sub || '') ? sub : todayStr;
   let cy = Number(sel.slice(0, 4)), cm = Number(sel.slice(5, 7)) - 1;
 
@@ -4122,34 +4226,41 @@ async function calendarScreen(sub) {
     drawDay();
   }
   /* Deal with something without leaving the calendar: tick a to-do off, turn a
-     reminder off, settle money owed. Nothing is offered on a day still to come —
-     there is nothing yet to turn off — and a schedule has no button at all,
-     because a class is over when its time is over, not when you say so. */
+     reminder off, settle money owed — on a day ahead as readily as on today,
+     since knowing now that January's allowance is handled is the whole use of
+     seeing it there. Turning off a day ahead silences only that day; every
+     other one it is set for stays set. A schedule has no button, because a
+     class is over when its time is over, not when you say so. */
   function calAction(e) {
-    if (sel > todayStr || e.kind === 'sched') return null;
-    const d = e.it && e.it.data || {};
+    if (e.kind === 'sched') return null;
+    const on = e.on || sel;
+    const ahead = on > todayStr;
+    const d = (e.it && e.it.data) || {};
     const btn = (glyph, title, run) => h('button', { class: 'iconbtn small', type: 'button', title: title,
       onclick: (ev) => { ev.stopPropagation(); run(); } }, glyph);
+    const offTitle = ahead ? 'Turn it off for that day, before it goes off' : 'Turn it off';
+    const offSaid = ahead ? 'Off for that day' : 'Turned off';
     if (e.kind === 'todo' && e.item) {
       return e.off
         ? btn('↺', 'Put it back on the list', () => { e.item.checked = false; saveAndRedraw(e.it, 'todo', 'Back on the list'); })
-        : btn('✓', 'Mark it done', () => { e.item.checked = true; saveAndRedraw(e.it, 'todo', 'Done'); });
+        : btn('✓', ahead ? 'Done already — tick it off' : 'Mark it done',
+              () => { e.item.checked = true; saveAndRedraw(e.it, 'todo', 'Done'); });
     }
     if (e.kind === 'remind') {
-      const key = remSched(d) === 'once' ? 'once' : sel;
+      const key = e.key || (remSched(d) === 'once' ? 'once' : on);
       return e.off
-        ? btn('🔔', 'Turn it back on', () => { if (d._ackKey === key) delete d._ackKey; saveAndRedraw(e.it, 'reminder', 'Back on'); })
-        : btn('⏹', 'Turn it off', () => { d._ackKey = key; saveAndRedraw(e.it, 'reminder', 'Turned off'); });
+        ? btn('🔔', 'Turn it back on', () => { remAck(d, key, false); saveAndRedraw(e.it, 'reminder', 'Back on'); })
+        : btn('⏹', offTitle, () => { remAck(d, key, true); saveAndRedraw(e.it, 'reminder', offSaid); });
     }
     if (e.kind === 'money') {
       const r = expRem(d);
-      const key = remSched(r) === 'once' ? 'once' : sel;
+      const key = e.key || (remSched(r) === 'once' ? 'once' : on);
       if (e.remOn) {
         return e.off
-          ? btn('🔔', 'Turn it back on', () => { if (r._ackKey === key) delete r._ackKey; saveAndRedraw(e.it, 'expenses', 'Back on'); })
-          : btn('⏹', 'Turn off this reminder', () => { r._ackKey = key; saveAndRedraw(e.it, 'expenses', 'Turned off'); });
+          ? btn('🔔', 'Turn it back on', () => { remAck(r, key, false); saveAndRedraw(e.it, 'expenses', 'Back on'); })
+          : btn('⏹', offTitle, () => { remAck(r, key, true); saveAndRedraw(e.it, 'expenses', offSaid); });
       }
-      if (e.iou) return btn('✓', 'Mark it settled', () => {
+      if (e.iou) return btn('✓', ahead ? 'Paid up early — mark it settled' : 'Mark it settled', () => {
         d.settled = true; d.settledAt = Date.now(); d.settledBy = 'hand';
         saveAndRedraw(e.it, 'expenses', 'Settled');
       });
@@ -4181,7 +4292,7 @@ async function calendarScreen(sub) {
          dealt with when they have not. Those get flagged as still due instead. */
       const late = !e.off && calPast(e, sel, Date.now());
       const gone = late && e.kind === 'sched';
-      const overdue = late && !gone;
+      const overdue = e.carried || (late && !gone);
       wrap.appendChild(h('div', { class: 'row cal-row' + (e.off ? ' cancelled-row' : gone ? ' past-row' : overdue ? ' overdue-row' : ''), onclick: () => navigate(e.link) },
         h('div', { class: 'cal-when' },
           h('div', { class: 'cal-t' }, e.when),
@@ -4397,7 +4508,7 @@ function expTurnOff(item, after) {
       'Going off ' + expNagTxt(expRem(d).freq) + '. Turning it off stops this one — it comes back for the next.'),
     h('button', { class: 'btn small danger', type: 'button', onclick: async () => {
       const o = expOccur(d, Date.now());
-      if (o.cur) expRem(d)._ackKey = o.cur.key;
+      if (o.cur) remAck(expRem(d), o.cur.key, true);
       try { await DB.saveItem(item); } catch (e) { toast('Could not save that'); return; }
       toast('Turned off until next time');
       if (after) after();
@@ -5071,7 +5182,7 @@ async function renderExpensesScreen(listEl, items, sub, sub2) {
               onclick: async (ev) => {
                 ev.stopPropagation();
                 const o = expOccur(d, Date.now());
-                if (o.cur) d._ackKey = o.cur.key;
+                if (o.cur) remAck(d, o.cur.key, true);
                 try { await DB.saveItem(e.it); } catch (x) {}
                 toast('Turned off until next time');
                 render();
@@ -5966,7 +6077,7 @@ let _prefill = null;
 function duplicateMySched(it) {
   const d = JSON.parse(JSON.stringify(it.data || {}));
   // reminder bookkeeping belongs to the original — a copy carrying it would skip its own reminders
-  ['_notifiedFor', '_notifiedHalf', '_notifiedEnd', '_notifiedEnd2', '_ackKey'].forEach(k => delete d[k]);
+  ['_notifiedFor', '_notifiedHalf', '_notifiedEnd', '_notifiedEnd2', '_ackKey', '_acks'].forEach(k => delete d[k]);
   d.done = false;       // reminders on, even if the original was silenced with 🔕
   d.archived = false;
   delete d.sharedWith;  // the copy starts private
