@@ -577,3 +577,15 @@ body {
 body.dragging-tile { user-select: none; -webkit-user-select: none; }
 .cat-card.arranging { cursor: grab; }
 body.dragging-tile .cat-card { cursor: grabbing; }
+
+/* Calendar undo confirmation */
+.cal-undo-dialog {
+  width: min(400px, calc(100% - 32px)); max-width: none; margin: auto; padding: 22px;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--card);
+  color: var(--text); font: inherit; box-shadow: var(--shadow);
+}
+.cal-undo-dialog::backdrop { background: rgba(0,0,0,.62); backdrop-filter: blur(2px); }
+.cal-undo-dialog h2 { margin: 0 0 10px; font-size: 19px; }
+.cal-undo-dialog p { margin: 0 0 22px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
+.cal-undo-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.cal-undo-actions .btn { padding: 12px 8px; font-size: 14px; }

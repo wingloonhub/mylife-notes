@@ -4275,6 +4275,28 @@ async function calendarScreen(sub) {
      seeing it there. Turning off a day ahead silences only that day; every
      other one it is set for stays set. A schedule has no button, because a
      class is over when its time is over, not when you say so. */
+  function confirmCalendarUndo(title, onConfirm) {
+    const message = 'Are you sure you want to mark “' + title + '” as incomplete?';
+    const dialog = h('dialog', { class: 'cal-undo-dialog',
+      'aria-labelledby': 'cal-undo-title', 'aria-describedby': 'cal-undo-message' });
+    if (typeof dialog.showModal !== 'function') {
+      if (window.confirm(message)) onConfirm();
+      return;
+    }
+    dialog.appendChild(h('h2', { id: 'cal-undo-title' }, 'Undo Completion?'));
+    dialog.appendChild(h('p', { id: 'cal-undo-message' }, message));
+    dialog.appendChild(h('div', { class: 'cal-undo-actions' },
+      h('button', { class: 'btn secondary', type: 'button', autofocus: true,
+        onclick: () => dialog.close() }, 'Cancel'),
+      h('button', { class: 'btn', type: 'button', onclick: () => {
+        if (!dialog.open) return;
+        dialog.close();
+        onConfirm();
+      } }, 'Confirm Undo')));
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+  }
   function calAction(e) {
     if (e.kind === 'sched') return null;
     const on = e.on || sel;
@@ -4286,7 +4308,11 @@ async function calendarScreen(sub) {
     const offSaid = ahead ? 'Off for that day' : 'Turned off';
     if (e.kind === 'todo' && e.item) {
       return e.off
-        ? btn('↺', 'Put it back on the list', () => { e.item.checked = false; delete e.item.checkedAt; saveAndRedraw(e.it, 'todo', 'Back on the list'); })
+        ? btn('↺', 'Put it back on the list', () => confirmCalendarUndo(e.title, () => {
+            e.item.checked = false;
+            delete e.item.checkedAt;
+            saveAndRedraw(e.it, 'todo', 'Back on the list');
+          }))
         : btn('✓', ahead ? 'Done already — tick it off' : 'Mark it done',
               () => { e.item.checked = true; e.item.checkedAt = Date.now(); saveAndRedraw(e.it, 'todo', 'Done'); });
     }
