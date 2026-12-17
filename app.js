@@ -436,7 +436,7 @@ const CAT_GUIDE = {
   mysched: { what: 'All your events, appointments and recurring activities in one place. Each card is one-time or recurring (daily, weekly, monthly or yearly), with a date/time, location and map link. One-time cards move to the Past tab the day after.', unique: 'One category for everything scheduled — a dentist visit, a birthday every year, piano class every Tuesday — with reminders that repeat automatically for recurring cards.', reminders: 'Up to two Telegram reminders before it starts (per occurrence for recurring cards), plus an optional before-it-ends reminder for pick-ups. Location-aware: includes distance and drive time. Tap 🔕 to cancel one: it leaves Upcoming and waits under the Cancelled tab until you tap 🔔 to put it back.' },
   events: { what: 'One-off events with a date, time and location (with a map link). An event moves to the Past tab the day after it happens.', unique: 'Reminders are location-aware — they tell you how far away you are and the drive time so you leave on time.', reminders: 'Up to two Telegram reminders before it starts. If you added a location, the reminder also tells you how far away you are and the drive time. In the list, tap "I\'m here" once you arrive to stop them.' },
   appointments: { what: 'Same as Events, worded for appointments — date, time, location and map link, with a Past tab.', unique: 'Re-book in seconds: duplicate a past appointment to make the same one again.', reminders: 'Up to two Telegram reminders before it starts, including distance and drive time when a location is set. Tap "I\'m here" in the list to stop them once you arrive.' },
-  reminder: { what: 'Standalone recurring reminders. Choose Once, Weekly, Every 2 weeks or Monthly, and how often it should repeat once it goes off.', unique: 'It nags — keeps pinging every couple of hours until you actually turn it off, so nothing slips.', reminders: 'This is the whole point of the category: it fires to Telegram on the due date/time and keeps nudging (e.g. every 2 or 4 hours) until you tap "Turn off". A card only shows under the Due tab while it\'s actually going off.' },
+  reminder: { what: 'Standalone recurring reminders. Choose Once, Weekly, Every 2 weeks or Monthly, and how often it should repeat once it goes off.', unique: 'It nags — keeps pinging every couple of hours until you actually turn it off, so nothing slips.', reminders: 'This is the whole point of the category: it fires to Telegram on the due date/time and keeps nudging (e.g. every 2 or 4 hours) until you tap "Turn off" — it does not give up at the end of the day, so an ignored reminder is still there, and still asking, the next morning. A card only shows under the Due tab while it\'s actually going off.' },
   schedule: { what: 'Recurring weekly sessions (e.g. Piano every Tue 4–5pm). The app auto-creates the upcoming dates for you.', unique: 'Set the weekly pattern once and it rolls out the actual dates itself — plus a "before it ends" reminder for pick-ups.', reminders: 'Up to two Telegram reminders before each session starts, plus an optional reminder before it ends — handy for pick-ups.' },
   workout: { what: 'Plan workout days by weekday, each with exercises (sets × reps or seconds) and an optional video link. The Upcoming tab shows the next 7 days; tick exercises and tap Complete to log the day, tracked in Progress.', unique: 'A full training tracker: attach a demo video to each exercise and keep a completion history of every day you trained.', reminders: 'No Telegram reminders — it\'s an in-app tracker you open when you train.' },
   running: { what: 'Your watch\'s workouts, pulled in from Strava — runs, walks and rides with distance, pace, duration and heart rate. Connect once, then tap Sync now whenever you want the latest.', unique: 'The only category fed by your watch rather than typed in: heart rate comes from the wrist, which no phone can measure.', reminders: null },
@@ -2691,7 +2691,13 @@ function activityActive(d) {
    Firing itself happens server-side (api/send-reminders); the app
    just shows Upcoming + the setup list and lets you turn one off.
    ============================================================ */
-const REM_WINDOW = 24 * 3600000; // stop nagging 24h after an occurrence starts (safety cap)
+/* There is deliberately no cap on how long a reminder goes on nagging. The whole
+   point of this notebook is that nothing slips: it keeps showing, and keeps
+   pinging, the next day and the day after, until you tap "Turn off". A nag that
+   gives up on its own is one you can sleep through. For a recurring card the
+   next occurrence takes over by itself, so an unanswered one never piles up on
+   top of the one after it. */
+const REM_LONG = 20 * 3600000;   // past this, a card starts saying how long it has been asking
 /* schedule kind, with back-compat for the old type/recurMode model */
 function remSched(d) {
   if (d.schedule) return d.schedule;
@@ -2736,7 +2742,15 @@ function remOccur(d, now) {
 function remNagging(d, now) {
   if (d.active === false) return false;
   const { cur } = remOccur(d, now);
-  return !!(cur && now <= cur.startMs + REM_WINDOW && d._ackKey !== cur.key);
+  return !!(cur && d._ackKey !== cur.key);
+}
+/* "since Tue 16 Dec" — only once it has been asking a while, so a reminder that
+   has been ignored overnight says so rather than looking like it just went off. */
+function remSince(d, now) {
+  const { cur } = remOccur(d, now);
+  if (!cur || now - cur.startMs < REM_LONG) return '';
+  try { return ' · since ' + new Date(cur.startMs).toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }); }
+  catch (e) { return ''; }
 }
 function fmtMs(ms) {
   try { return new Date(ms).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
@@ -2775,7 +2789,7 @@ async function renderReminderScreen(listEl, items, sub) {
       return '🔕 Off';
     };
     const meta = h('div', { class: 'meta' },
-      nagging ? '🔔 Reminding now — ' + remFreqTxt(d.freq)
+      nagging ? '🔔 Reminding now — ' + remFreqTxt(d.freq) + remSince(d, now)
         : (d.active === false ? offMeta()
           : (next ? ('Next: ' + fmtMs(next) + (d.freq !== 'once' ? ' · ' + remFreqTxt(d.freq) : '')) : remSummary(d))));
     const actions = h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' } });
@@ -3352,16 +3366,120 @@ function openDrawingPad(onInsert) {
   bar.appendChild(h('button', { class: 'btn secondary small', type: 'button', onclick: () => sizeCanvas() }, 'Clear'));
   bar.appendChild(h('button', { class: 'btn small', type: 'button', onclick: () => { const url = canvas.toDataURL('image/jpeg', 0.6); cleanup(); history.back(); onInsert(url); } }, 'Insert'));
 }
+/* The picture, big — and zoomable, because a membership card or a receipt is
+   worth nothing if you cannot read the number printed on it. Pinch to zoom,
+   drag to move around, tap the picture to zoom in and out again, tap the dark
+   around it to close. The page behind it cannot scroll or pinch meanwhile. */
 function openLightbox(src) {
-  const ov = h('div', { class: 'lightbox' }, h('img', { src }), h('div', { class: 'lightbox-close' }, '✕'));
-  let open = true;
+  const img = h('img', { src: src, draggable: false });
+  const closeBtn = h('div', { class: 'lightbox-close' }, '✕');
+  const hint = h('div', { class: 'lightbox-hint' }, 'Pinch or tap the picture to zoom · tap outside to close');
+  const ov = h('div', { class: 'lightbox' }, img, closeBtn, hint);
+  const MAX = 6;
+  let open = true, scale = 1, tx = 0, ty = 0;
+  const pts = new Map();
+  let st = null;            // what the pinch started from
+  let pan = null;           // what the drag started from
+  let moved = 0, onImg = false, onClose = false;
+
   const cleanup = () => { if (!open) return; open = false; ov.remove(); window.removeEventListener('popstate', onPop); };
-  const onPop = () => cleanup();                              // phone/browser Back closes it
-  const closeByTap = () => { if (!open) return; cleanup(); history.back(); }; // remove the state we pushed
-  ov.onclick = closeByTap;
+  const onPop = () => cleanup();                                // phone/browser Back closes it
+  const shut = () => { if (!open) return; cleanup(); history.back(); };  // drop the state we pushed
+
+  /* Keep the picture from being thrown off into the dark: you may move it by
+     however much of it is hanging over the edge of the screen, and no further.
+     At natural size there is no overhang, so it simply sits in the middle. */
+  function clamp() {
+    const w = img.offsetWidth * scale, ht = img.offsetHeight * scale;
+    const mx = Math.max(0, (w - window.innerWidth) / 2);
+    const my = Math.max(0, (ht - window.innerHeight) / 2);
+    tx = Math.max(-mx, Math.min(mx, tx));
+    ty = Math.max(-my, Math.min(my, ty));
+  }
+  function apply(smooth) {
+    img.style.transition = smooth ? 'transform .18s ease' : '';
+    img.style.transform = 'translate(' + tx + 'px,' + ty + 'px) scale(' + scale + ')';
+    ov.classList.toggle('zoomed', scale > 1.01);
+  }
+  function reset(smooth) { scale = 1; tx = 0; ty = 0; apply(smooth); }
+  /* Zoom about a point on the screen, keeping whatever is under that point
+     under it — so the thing you are aiming at is what you get a closer look at,
+     rather than the middle of the picture. */
+  function zoomAt(px, py, want, baseScale, baseTx, baseTy) {
+    const next = Math.max(1, Math.min(MAX, want));
+    const k = next / baseScale;
+    const cx = window.innerWidth / 2 + baseTx, cy = window.innerHeight / 2 + baseTy;
+    tx = baseTx + (px - cx) * (1 - k);
+    ty = baseTy + (py - cy) * (1 - k);
+    scale = next;
+    if (next === 1) { tx = 0; ty = 0; }
+    clamp();
+  }
+
+  ov.addEventListener('pointerdown', (e) => {
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) {
+      moved = 0; onImg = (e.target === img); onClose = (e.target === closeBtn);
+      pan = { x: e.clientX, y: e.clientY, tx: tx, ty: ty };
+    } else if (pts.size === 2) {
+      const v = [...pts.values()];
+      st = { dist: Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y) || 1,
+             mx: (v[0].x + v[1].x) / 2, my: (v[0].y + v[1].y) / 2,
+             scale: scale, tx: tx, ty: ty };
+      pan = null;
+    }
+  });
+  ov.addEventListener('pointermove', (e) => {
+    if (!pts.has(e.pointerId)) return;
+    const was = pts.get(e.pointerId);
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved += Math.abs(e.clientX - was.x) + Math.abs(e.clientY - was.y);
+    if (pts.size >= 2 && st) {
+      const v = [...pts.values()];
+      const dist = Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y) || 1;
+      const mx = (v[0].x + v[1].x) / 2, my = (v[0].y + v[1].y) / 2;
+      // measured from where the pinch began, so it never drifts as it goes
+      zoomAt(st.mx, st.my, st.scale * (dist / st.dist), st.scale, st.tx, st.ty);
+      tx += mx - st.mx; ty += my - st.my;   // two fingers travelling together also carry it
+      clamp(); apply(false);
+    } else if (pts.size === 1 && pan && scale > 1.01) {
+      tx = pan.tx + (e.clientX - pan.x);
+      ty = pan.ty + (e.clientY - pan.y);
+      clamp(); apply(false);
+    }
+  });
+  const lift = (e) => {
+    const before = pts.size;
+    pts.delete(e.pointerId);
+    if (pts.size < 2) st = null;
+    if (before === 1) {
+      pan = null;
+      if (moved < 12) {                       // a tap, not a drag
+        if (onClose) { shut(); return; }
+        if (!onImg) { shut(); return; }       // the dark around the picture
+        if (scale > 1.01) reset(true);
+        else { zoomAt(e.clientX, e.clientY, 2.6, 1, 0, 0); apply(true); }
+      }
+    } else if (pts.size === 1) {
+      const p = [...pts.values()][0];
+      pan = { x: p.x, y: p.y, tx: tx, ty: ty };   // one finger left: carry on panning with it
+      moved = 99;                                  // ...but that lift is not a tap
+    }
+  };
+  ov.addEventListener('pointerup', lift);
+  ov.addEventListener('pointercancel', lift);
+  ov.addEventListener('wheel', (e) => {           // a mouse, on a desktop
+    e.preventDefault();
+    zoomAt(e.clientX, e.clientY, scale * (e.deltaY < 0 ? 1.18 : 1 / 1.18), scale, tx, ty);
+    apply(false);
+  }, { passive: false });
+  ov.addEventListener('dblclick', (e) => e.preventDefault());
+  ov.addEventListener('contextmenu', (e) => e.preventDefault());
+
   window.addEventListener('popstate', onPop);
   history.pushState({ overlay: 'lightbox' }, '');
   document.body.appendChild(ov);
+  setTimeout(() => hint.classList.add('gone'), 2800);
 }
 function confirmDel(msg) { return window.confirm(msg || 'Delete this?'); }
 /* send a message via the Telegram Bot API (works from the browser — Telegram allows CORS) */
@@ -4173,7 +4291,7 @@ function expNextTxt(d, withLabel) {
   if (!d.remind) return '';
   const now = Date.now();
   const f = expRem(d).freq;
-  if (expNagging(d, now)) return '🔔 Reminding now — ' + remFreqTxt(f);
+  if (expNagging(d, now)) return '🔔 Reminding now — ' + remFreqTxt(f) + remSince(expRem(d), now);
   const { next } = expOccur(d, now);
   if (!next) return '';
   return (withLabel ? 'Next: ' : '') + fmtMs(next) + (f !== 'once' ? ' · ' + remFreqTxt(f) : '');

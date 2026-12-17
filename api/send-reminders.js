@@ -345,7 +345,9 @@ function tripReminderMsg(id, c) {
 }
 
 /* ---- Reminder category (one-time / recurring; nag every 30m/1h until turned off) ---- */
-const REM_WINDOW = 24 * 3600000; // stop nagging 24h after an occurrence starts (safety cap)
+/* No cap on how long a reminder nags: it keeps going, across days, until the
+   user turns it off in the app. Kept in step with remNagging() in app.js. For a
+   recurring card the next occurrence supersedes the old one on its own. */
 function remSched(d) { if (d.schedule) return d.schedule; if (d.type === 'recurring') return d.recurMode || 'weekly'; return 'once'; }
 function remCurrent(d, now, offMin) { // the occurrence that should currently be nagging, or null
   const sched = remSched(d); const time = d.time || '00:00'; const p = n => String(n).padStart(2, '0');
@@ -863,7 +865,6 @@ async function processUser(u, apiKey, project, offMin, now, debug, tgtest, wcMat
     const cur = remCurrent(d, now, userOff);
     if (!cur) continue;
     if (d._ackKey === cur.key) continue;             // user turned this occurrence off
-    if (now > cur.startMs + REM_WINDOW) continue;    // window closed (safety cap)
     const interval = { '30m': 1800000, '1h': 3600000, '2h': 7200000, '4h': 14400000 }[d.freq] || 0;
     let fireNow = false, first = false;
     if (!interval) { if (d._firedKey !== cur.key) { fireNow = true; first = true; } }
@@ -898,7 +899,7 @@ async function processUser(u, apiKey, project, offMin, now, debug, tgtest, wcMat
     if (d.remind && !(iou ? d.settled : d.stopped)) {
       const r = expRemOf(d);
       const cur = remCurrent(r, now, userOff);
-      if (cur && r._ackKey !== cur.key && now <= cur.startMs + REM_WINDOW) {
+      if (cur && r._ackKey !== cur.key) {
         const interval = EXP_NAG[r.freq] || 0;
         let fire = false;
         if (!interval) { if (r._firedKey !== cur.key) fire = true; }
