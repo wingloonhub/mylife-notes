@@ -8307,7 +8307,7 @@ async function settingsScreen() {
   const catSettled = () => Promise.race([catSave, new Promise(r => setTimeout(r, 1200))]);
   const categoriesTab = () => {
     const wrap = h('div', null,
-      h('div', { class: 'hint', style: { margin: '2px 2px 14px' } }, 'Show or hide categories on your home menu, and see what each one does. Hiding a category only removes it from the menu — anything you saved in it stays and returns when you show it again. Changes here save themselves — no need to tap Save settings.'));
+      h('div', { class: 'hint', style: { margin: '2px 2px 14px' } }, 'Show or hide categories on your home menu, and see what each one does. Hiding a category only removes it from the menu — anything you saved in it stays and returns when you show it again. Changes here save themselves.'));
     CATS.filter(c => !c.hidden).forEach(c => {
       const g = CAT_GUIDE[c.key] || {};
       const toggle = h('button', { class: 'btn small', type: 'button', style: { flex: 'none' } });
@@ -8343,8 +8343,16 @@ async function settingsScreen() {
     [['general', 'General'], ['categories', 'Categories'], ['friends', 'Friends']].forEach(([k, l]) =>
       tabsEl.appendChild(h('div', { class: 'tab' + (tab === k ? ' active' : ''), onclick: () => { tab = k; render(); } }, l)));
   };
-  const render = () => { drawTabs(); content.innerHTML = ''; content.appendChild(tab === 'general' ? generalTab() : tab === 'categories' ? categoriesTab() : friendsTab()); };
-  render();
+  /* Categories write themselves, so a Save button on that tab would be a lie —
+     it belongs to the other two, which still hold their changes until you tap
+     it. Shown and hidden with the tab rather than removed, so the General and
+     Friends tabs keep whatever you have typed into them. */
+  const render = () => {
+    drawTabs();
+    content.innerHTML = '';
+    content.appendChild(tab === 'general' ? generalTab() : tab === 'categories' ? categoriesTab() : friendsTab());
+    saveBtn.style.display = tab === 'categories' ? 'none' : '';
+  };
 
   const saveBtn = h('button', { class: 'btn', style: { marginTop: '18px' }, onclick: async () => {
     const friends = friendsObj.list.map(f => ({ name: (f.name || '').trim(), email: (f.email || '').trim().toLowerCase() })).filter(f => f.email);
@@ -8355,6 +8363,7 @@ async function settingsScreen() {
     startReminders();
     navigate('#/');
   } }, 'Save settings');
+  render();
 
   const bar = appbar('Settings', null, {
     back: async () => { await catSettled(); goBack(); },

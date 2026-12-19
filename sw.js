@@ -1,5 +1,5 @@
 // MyLife Hub — service worker (offline shell)
-const CACHE = 'mylife-notes-v234';
+const CACHE = 'mylife-notes-v235';
 const ASSETS = [
   './',
   './index.html',
