@@ -8286,9 +8286,28 @@ async function settingsScreen() {
     friendsEditor());
 
   const hiddenObj = { set: new Set(Array.isArray(s.hiddenCats) ? s.hiddenCats : []) };
+  /* The category switches save themselves, so there is no Save to forget.
+     Settings is ONE document and saveSettings replaces it whole, so each write
+     merges into what is already stored rather than sending hiddenCats on its
+     own — that would wipe the Telegram token, friends and the rest. Writes are
+     queued, so flipping several switches quickly cannot race. */
+  let catSave = Promise.resolve();
+  const saveHidden = () => {
+    LS.set('mln_hidden_' + ((CURRENT && CURRENT.uid) || 'anon'), [...hiddenObj.set]); // home draws from this mirror instantly
+    catSave = catSave.then(async () => {
+      try {
+        const cur = await DB.getSettings();
+        await DB.saveSettings(Object.assign({}, cur, { hiddenCats: [...hiddenObj.set] }));
+      } catch (e) { toast('Could not save that'); }
+    });
+  };
+  /* Leaving waits for a write still in the air, so going straight home cannot
+     beat it and read the old list back. Never for long: a write that is stuck
+     must not trap you on this screen. */
+  const catSettled = () => Promise.race([catSave, new Promise(r => setTimeout(r, 1200))]);
   const categoriesTab = () => {
     const wrap = h('div', null,
-      h('div', { class: 'hint', style: { margin: '2px 2px 14px' } }, 'Show or hide categories on your home menu, and see what each one does. Hiding a category only removes it from the menu — anything you saved in it stays and returns when you show it again.'));
+      h('div', { class: 'hint', style: { margin: '2px 2px 14px' } }, 'Show or hide categories on your home menu, and see what each one does. Hiding a category only removes it from the menu — anything you saved in it stays and returns when you show it again. Changes here save themselves — no need to tap Save settings.'));
     CATS.filter(c => !c.hidden).forEach(c => {
       const g = CAT_GUIDE[c.key] || {};
       const toggle = h('button', { class: 'btn small', type: 'button', style: { flex: 'none' } });
@@ -8309,7 +8328,7 @@ async function settingsScreen() {
         toggle.className = 'btn small ' + (shown ? '' : 'secondary');
         card.style.opacity = shown ? '' : '.55';
       };
-      toggle.onclick = () => { hiddenObj.set.has(c.key) ? hiddenObj.set.delete(c.key) : hiddenObj.set.add(c.key); paint(); };
+      toggle.onclick = () => { hiddenObj.set.has(c.key) ? hiddenObj.set.delete(c.key) : hiddenObj.set.add(c.key); paint(); saveHidden(); };
       paint();
       wrap.appendChild(card);
     });
@@ -8337,7 +8356,9 @@ async function settingsScreen() {
     navigate('#/');
   } }, 'Save settings');
 
-  const bar = appbar('Settings', null, { back: () => goBack() });
+  const bar = appbar('Settings', null, {
+    back: async () => { await catSettled(); goBack(); },
+    home: async () => { await catSettled(); navigate('#/'); } });
   mount(screen(bar, h('div', null, tabsEl, content, saveBtn)));
 }
 
