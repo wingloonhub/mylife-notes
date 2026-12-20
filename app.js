@@ -822,7 +822,15 @@ function buildEditor(cat, data, amOwner) {
       a(h('div', { class: 'section-title' }, 'Guest list'));
       a(stringList(data, 'guestList', 'Guest name'));
       a(h('div', { class: 'section-title' }, 'Food menu'));
-      a(foodMenuEditor(data));
+      const planHost = h('div');
+      const drawPlan = () => {
+        planHost.innerHTML = '';
+        const c = foodPlanCard(data);
+        if (c) planHost.appendChild(c);
+      };
+      a(planHost);
+      a(foodMenuEditor(data, drawPlan));
+      drawPlan();
       a(h('div', { class: 'section-title' }, 'Drinks'));
       a(stringList(data, 'drinks', 'e.g. Orange juice'));
       a(h('div', { class: 'section-title' }, 'Items to prepare'));
@@ -1637,21 +1645,73 @@ function stepsEditor(data) {
 }
 
 /* party food menu: name + cook/buy toggle + prep each */
-function foodMenuEditor(data) {
+/* When a dish is dealt with. Something cooked runs from when you start to when
+   it is done; something bought happens the moment it lands, whether you fetch
+   it or it comes to you. For "is it ready", what counts is the END of cooking,
+   or the moment a bought dish arrives. */
+function dishReadyAt(f) {
+  const t = f && (f.mode === 'buy' ? f.getAt : (f.prepTo || f.prepFrom));
+  return /^\d{2}:\d{2}$/.test(t || '') ? t : '';
+}
+function dishWhenTxt(f) {
+  const hm = t => (/^\d{2}:\d{2}$/.test(t || '') ? fmtHM(t) : '');
+  if (f.mode === 'buy') {
+    const how = f.get === 'deliver' ? 'Delivered' : 'Collect';
+    const at = hm(f.getAt);
+    return at ? how + ' at ' + at : how + ' — no time yet';
+  }
+  const a = hm(f.prepFrom), b = hm(f.prepTo);
+  if (a && b) return 'Prep ' + a + ' – ' + b;
+  if (a) return 'Prep from ' + a;
+  if (b) return 'Ready by ' + b;
+  return 'No prep time yet';
+}
+/* Every dish in the order it happens, and the moment the last one is done —
+   so you can see the shape of the day instead of working it out dish by dish.
+   Anything without a time is listed after, not dropped: it still has to be made. */
+function foodPlan(data) {
+  const rows = ((data && data.food) || []).filter(f => (f.name || '').trim());
+  const timed = rows.filter(dishReadyAt)
+    .sort((a, b) => dishReadyAt(a).localeCompare(dishReadyAt(b)));
+  const open = rows.filter(f => !dishReadyAt(f));
+  return { timed: timed, open: open, readyBy: timed.length ? dishReadyAt(timed[timed.length - 1]) : '' };
+}
+function foodPlanCard(data) {
+  const p = foodPlan(data);
+  if (!p.timed.length && !p.open.length) return null;
+  const card = h('div', { class: 'detail-card' },
+    h('div', { class: 'section-title' }, '🍽 Food timeline'),
+    h('div', { class: 'hint', style: { marginBottom: '8px' } },
+      p.readyBy ? 'Everything ready by ' + fmtHM(p.readyBy) + (p.open.length
+          ? ' · ' + p.open.length + ' still without a time' : '')
+        : 'No times yet — add them to the dishes below.'));
+  const row = f => h('div', { class: 'plan-row' },
+    h('div', { class: 'plan-t' }, dishReadyAt(f) ? fmtHM(dishReadyAt(f)) : '—'),
+    h('div', { class: 'plan-m' },
+      h('div', { class: 'plan-n' }, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + f.name),
+      h('div', { class: 'px' }, dishWhenTxt(f))));
+  p.timed.forEach(f => card.appendChild(row(f)));
+  p.open.forEach(f => card.appendChild(row(f)));
+  return card;
+}
+
+function foodMenuEditor(data, onChange) {
   if (!Array.isArray(data.food)) data.food = [];
+  const bump = () => { if (onChange) onChange(); };
   const wrap = h('div');
   /* Which dishes are open is a thing about this screen, not about the party,
      so it is kept here and never saved. Keyed on the dish itself, so adding or
      removing one does not shuffle what is open. */
   const open = new Set();
   const prepBox = (f) => {
-    const ta = h('textarea', { placeholder: 'Cooking prep / notes', oninput: e => f.prep = e.target.value }, f.prep || '');
+    const label = f.mode === 'buy' ? 'Notes' : 'Cooking prep / notes';
+    const ta = h('textarea', { placeholder: label, oninput: e => f.prep = e.target.value }, f.prep || '');
     const box = h('div', { style: { display: open.has(f) ? '' : 'none' } }, ta);
     const btn = h('button', { class: 'btn small secondary', type: 'button', style: { marginBottom: '8px' } });
     const paint = () => {
       const on = open.has(f);
       const first = (f.prep || '').trim().split('\n')[0];
-      btn.textContent = (on ? '▾ ' : '▸ ') + 'Cooking prep / notes' +
+      btn.textContent = (on ? '▾ ' : '▸ ') + label +
         (!on && first ? ' · ' + (first.length > 26 ? first.slice(0, 26) + '…' : first) : '');
     };
     btn.onclick = () => {
@@ -1666,18 +1726,41 @@ function foodMenuEditor(data) {
     wrap.innerHTML = '';
     data.food.forEach((f, i) => {
       if (!f.mode) f.mode = 'cook';
-      const modeBtn = h('button', { class: 'btn small ' + (f.mode === 'cook' ? '' : 'secondary'), type: 'button' });
-      const paint = () => modeBtn.textContent = f.mode === 'cook' ? '👨‍🍳 Cook' : '🛍️ Buy out';
-      paint();
-      modeBtn.onclick = () => { f.mode = f.mode === 'cook' ? 'buy' : 'cook'; modeBtn.className = 'btn small ' + (f.mode === 'cook' ? '' : 'secondary'); paint(); };
+      const cook = f.mode === 'cook';
+      const modeBtn = h('button', { class: 'btn small ' + (cook ? '' : 'secondary'), type: 'button' },
+        cook ? '👨‍🍳 Cook' : '🛍️ Buy out');
+      // the fields below differ by mode, so switching redraws rather than repaints
+      modeBtn.onclick = () => { f.mode = cook ? 'buy' : 'cook'; draw(); bump(); };
+      let when;
+      if (cook) {
+        when = h('div', { class: 'row2' },
+          h('div', { class: 'field' }, h('label', null, 'Prep from'),
+            h('input', { type: 'time', value: f.prepFrom || '', oninput: e => { f.prepFrom = e.target.value; bump(); } })),
+          h('div', { class: 'field' }, h('label', null, 'Ready by'),
+            h('input', { type: 'time', value: f.prepTo || '', oninput: e => { f.prepTo = e.target.value; bump(); } })));
+      } else {
+        if (!f.get) f.get = 'collect';
+        const deliver = f.get === 'deliver';
+        const getBtn = h('button', { class: 'btn small ' + (deliver ? '' : 'secondary'), type: 'button' },
+          deliver ? '🚚 Delivered to me' : '🚗 I collect it');
+        getBtn.onclick = () => { f.get = deliver ? 'collect' : 'deliver'; draw(); bump(); };
+        when = h('div', null,
+          h('div', { style: { marginBottom: '8px' } }, getBtn),
+          h('div', { class: 'field' }, h('label', null, deliver ? 'Delivered by' : 'Collect at'),
+            h('input', { type: 'time', value: f.getAt || '', oninput: e => { f.getAt = e.target.value; bump(); } })));
+      }
       wrap.appendChild(h('div', { class: 'sub-item' },
         h('div', { class: 'sub-head' },
-          h('input', { class: 'grow', placeholder: 'Dish name', value: f.name || '', oninput: e => f.name = e.target.value }),
-          h('button', { class: 'del-x', type: 'button', onclick: () => { if (!confirmDel('Remove this dish?')) return; data.food.splice(i, 1); draw(); } }, '✕')),
+          h('input', { class: 'grow', placeholder: 'Dish name', value: f.name || '',
+            oninput: e => { f.name = e.target.value; bump(); } }),
+          h('button', { class: 'del-x', type: 'button', onclick: () => {
+            if (!confirmDel('Remove this dish?')) return; data.food.splice(i, 1); draw(); bump(); } }, '✕')),
         h('div', { style: { marginBottom: '8px' } }, modeBtn),
+        when,
         prepBox(f)));
     });
-    wrap.appendChild(h('button', { class: 'btn ghost', type: 'button', onclick: () => { data.food.push({ name: '', prep: '', mode: 'cook' }); draw(); } }, '+ Add dish'));
+    wrap.appendChild(h('button', { class: 'btn ghost', type: 'button', onclick: () => {
+      data.food.push({ name: '', prep: '', mode: 'cook' }); draw(); bump(); } }, '+ Add dish'));
   }
   draw();
   return wrap;
@@ -2321,6 +2404,7 @@ async function renderDetail(cat, item) {
       const sec = (title, arr) => (arr || []).filter(Boolean).length ? h('div', { class: 'detail-card' },
         h('div', { class: 'section-title' }, title), h('ul', { class: 'bullets' }, arr.filter(Boolean).map(x => h('li', null, x)))) : null;
       a(sec('Guest list', data.guestList));
+      a(foodPlanCard(data));
       if ((data.food || []).length) {
         /* The prep notes are folded away: a long menu is a list of dishes, not
            a wall of method. Only a dish that HAS notes can be opened. */
@@ -2330,7 +2414,9 @@ async function renderDetail(cat, item) {
           const body = h('div', { class: 'dish-prep', style: { display: 'none' } }, prep);
           const chev = h('span', { class: 'chev' }, prep ? '▸' : '');
           const row = h('div', { class: 'dish-row' },
-            h('span', null, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + (f.name || '')), chev);
+            h('div', { class: 'plan-m' },
+              h('div', null, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + (f.name || '')),
+              h('div', { class: 'px' }, dishWhenTxt(f))), chev);
           if (prep) row.onclick = () => {
             const open = body.style.display === 'none';
             body.style.display = open ? '' : 'none';
@@ -7704,6 +7790,10 @@ async function editScreen(cat, id) {
   renderForm();
 
   const isQuick = cat === 'quick';
+  /* A party is long and fiddly — you fill it in over days — so it writes
+     itself rather than waiting for a button you might not come back to. */
+  const autoSave = isQuick || cat === 'party';
+  let gone = false;   // deleted: never let a pending save write it back
   const hasContent = () => {
     if (cat === 'records' || cat === 'workout') return true;
     if (cat === 'carpark') return !!(data.lot || (data.images || []).length || data.when);
@@ -7714,7 +7804,7 @@ async function editScreen(cat, id) {
     return !!data.title;
   };
   async function saveNow() {
-    if (!hasContent()) return null;
+    if (gone || !hasContent()) return null;
     const saved = await DB.saveItem({ id: currentId || undefined, cat, data, _ownerUid: ownerUid, _ownerEmail: ownerEmail });
     currentId = saved.id;
     /* The party's shopping goes onto the household grocery list the moment it
@@ -7724,20 +7814,43 @@ async function editScreen(cat, id) {
   }
 
   let controls;
-  if (isQuick) {
+  if (autoSave) {
     // auto-save: no Save button needed
     const status = h('div', { class: 'autosave-status' }, 'Auto-saves as you type');
     let timer = null;
-    formHost.addEventListener('input', () => {
+    const del = h('button', { class: 'btn danger',
+      style: { marginTop: '10px', display: currentId ? '' : 'none' },
+      onclick: async () => {
+        if (!confirm('Delete this note?')) return;
+        // deleting has to win: a save still pending would write it straight back
+        gone = true;
+        clearTimeout(timer);
+        if (currentId) await DB.deleteItem(cat, currentId);
+        toast('Deleted');
+        navigate('#/cat/' + cat);
+      } }, 'Delete');
+    const bump = () => {
+      if (gone) return;
       status.textContent = 'Saving…';
       clearTimeout(timer);
       timer = setTimeout(async () => {
         const saved = await saveNow();
         status.textContent = saved ? 'Saved ✓' : 'Auto-saves as you type';
-        if (saved) history.replaceState(null, '', '#/edit/quick/' + currentId);
+        if (saved) {
+          history.replaceState(null, '', '#/edit/' + cat + '/' + currentId);
+          del.style.display = '';   // there is something to delete now
+        }
       }, 600);
-    });
-    controls = h('div', { style: { marginTop: '18px' } }, status);
+    };
+    formHost.addEventListener('input', bump);
+    /* A party is mostly buttons — add a dish, switch Cook to Buy out, remove a
+       guest — and none of those fire `input`, so the change would sit unsaved
+       until the next time you typed something. */
+    if (!isQuick) {
+      formHost.addEventListener('change', bump);
+      formHost.addEventListener('click', bump);
+    }
+    controls = h('div', { style: { marginTop: '18px' } }, status, isQuick ? null : del);
   } else {
     const saveBtn = h('button', { class: 'btn', onclick: async () => {
       if (!hasContent()) { toast('Add a title first'); return; }
@@ -7750,8 +7863,8 @@ async function editScreen(cat, id) {
   }
 
   const bar = appbar((id ? 'Edit ' : 'New ') + catSingular(cat), null, {
-    back: async () => { if (isQuick) await saveNow(); goBack(); },
-    home: async () => { if (isQuick) await saveNow(); navigate('#/'); }
+    back: async () => { if (autoSave) await saveNow(); goBack(); },
+    home: async () => { if (autoSave) await saveNow(); navigate('#/'); }
   });
   const copyNote = copy ? h('div', { class: 'copy-note' },
     copy.note || ('⧉ Copy of “' + copy.from + '” — change the date or anything else, then Save. Nothing is saved until you do.')) : null;
