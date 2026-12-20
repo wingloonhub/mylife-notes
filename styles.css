@@ -595,3 +595,10 @@ body.dragging-tile .cat-card { cursor: grabbing; }
 .cal-undo-dialog p { margin: 0 0 22px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; }
 .cal-undo-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .cal-undo-actions .btn { padding: 12px 8px; font-size: 14px; }
+
+/* Party → To buy: tap the title to minimise the list */
+.fold-head { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; padding: 2px 0; margin-top: 0; font-family: inherit; text-align: left; cursor: pointer; }
+.fold-head[aria-expanded="false"] { margin-bottom: 0; }
+.fold-head > span:first-child { flex: 1; }
+.fold-count { text-transform: none; letter-spacing: 0; font-weight: 600; }
+.fold-chev { font-size: 18px; width: 20px; text-align: center; color: var(--text, inherit); }

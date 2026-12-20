@@ -2347,14 +2347,34 @@ async function renderDetail(cat, item) {
         const list = partyBuyList(data, g.key).filter(t => (t.name || '').trim());
         if (!list.length) return;
         const got = list.filter(t => t.bought).length;
-        const c = h('div', { class: 'detail-card' },
-          h('div', { class: 'section-title' }, g.emoji + ' To buy · ' + g.label),
+        /* Tap the title to minimise the list (the count stays on the title line).
+           It stays minimised on this device, for this party and this half. */
+        const FOLD = 'partyBuyFolded', key = item.id + '|' + g.key;
+        const body = h('div', null,
           h('div', { class: 'hint', style: { marginBottom: '8px' } },
-            got + '/' + list.length + ' bought · tick them off on the grocery list'));
-        list.forEach(t => c.appendChild(h('div', { class: 'check-row' + (t.bought ? ' done' : '') },
-          h('div', { class: 'cb' + (t.bought ? ' on' : '') }),
-          h('div', { class: 'ttl' }, t.name))));
-        a(c);
+            got + '/' + list.length + ' bought · tick them off on the grocery list'),
+          list.map(t => h('div', { class: 'check-row' + (t.bought ? ' done' : '') },
+            h('div', { class: 'cb' + (t.bought ? ' on' : '') }),
+            h('div', { class: 'ttl' }, t.name))));
+        const count = h('span', { class: 'fold-count' }, got + '/' + list.length + ' bought');
+        const chev = h('span', { class: 'fold-chev' });
+        const head = h('button', { type: 'button', class: 'section-title fold-head' },
+          h('span', null, g.emoji + ' To buy · ' + g.label), count, chev);
+        const paint = (folded) => {
+          body.style.display = folded ? 'none' : '';
+          count.style.display = folded ? '' : 'none';
+          chev.textContent = folded ? '▸' : '▾';
+          head.setAttribute('aria-expanded', String(!folded));
+          head.title = folded ? 'Show the list' : 'Minimise';
+        };
+        head.onclick = () => {
+          const f = LS.get(FOLD, {});
+          if (f[key]) delete f[key]; else f[key] = 1;
+          LS.set(FOLD, f);
+          paint(!!f[key]);
+        };
+        paint(!!LS.get(FOLD, {})[key]);
+        a(h('div', { class: 'detail-card' }, head, body));
       });
       a(sec('Activities', data.games));
       break;
