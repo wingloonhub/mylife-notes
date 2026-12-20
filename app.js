@@ -828,8 +828,13 @@ function buildEditor(cat, data, amOwner) {
       a(h('div', { class: 'section-title' }, 'Items to prepare'));
       a(stringList(data, 'toPrepare', 'e.g. Balloons'));
       a(h('div', { class: 'section-title' }, 'Items to buy'));
-      a(stringList(data, 'toBuy', 'e.g. Paper cups'));
-      a(h('div', { class: 'section-title' }, 'Games'));
+      a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
+        'Everything here is added to your household grocery list when you save, so whoever is at the shop sees it. Tick it off there and it shows as bought here.'));
+      PARTY_BUY.forEach(g => {
+        a(h('div', { class: 'sub-title' }, g.emoji + ' ' + g.label));
+        a(partyBuyEditor(data, g.key, g.ph));
+      });
+      a(h('div', { class: 'section-title' }, 'Activities'));
       a(stringList(data, 'games', 'e.g. Musical chairs'));
       break;
     }
@@ -1635,6 +1640,28 @@ function stepsEditor(data) {
 function foodMenuEditor(data) {
   if (!Array.isArray(data.food)) data.food = [];
   const wrap = h('div');
+  /* Which dishes are open is a thing about this screen, not about the party,
+     so it is kept here and never saved. Keyed on the dish itself, so adding or
+     removing one does not shuffle what is open. */
+  const open = new Set();
+  const prepBox = (f) => {
+    const ta = h('textarea', { placeholder: 'Cooking prep / notes', oninput: e => f.prep = e.target.value }, f.prep || '');
+    const box = h('div', { style: { display: open.has(f) ? '' : 'none' } }, ta);
+    const btn = h('button', { class: 'btn small secondary', type: 'button', style: { marginBottom: '8px' } });
+    const paint = () => {
+      const on = open.has(f);
+      const first = (f.prep || '').trim().split('\n')[0];
+      btn.textContent = (on ? '▾ ' : '▸ ') + 'Cooking prep / notes' +
+        (!on && first ? ' · ' + (first.length > 26 ? first.slice(0, 26) + '…' : first) : '');
+    };
+    btn.onclick = () => {
+      if (open.has(f)) open.delete(f); else open.add(f);
+      box.style.display = open.has(f) ? '' : 'none';
+      paint();
+    };
+    paint();
+    return h('div', null, btn, box);
+  };
   function draw() {
     wrap.innerHTML = '';
     data.food.forEach((f, i) => {
@@ -1648,9 +1675,33 @@ function foodMenuEditor(data) {
           h('input', { class: 'grow', placeholder: 'Dish name', value: f.name || '', oninput: e => f.name = e.target.value }),
           h('button', { class: 'del-x', type: 'button', onclick: () => { if (!confirmDel('Remove this dish?')) return; data.food.splice(i, 1); draw(); } }, '✕')),
         h('div', { style: { marginBottom: '8px' } }, modeBtn),
-        h('textarea', { placeholder: 'Cooking prep / notes', oninput: e => f.prep = e.target.value }, f.prep || '')));
+        prepBox(f)));
     });
     wrap.appendChild(h('button', { class: 'btn ghost', type: 'button', onclick: () => { data.food.push({ name: '', prep: '', mode: 'cook' }); draw(); } }, '+ Add dish'));
+  }
+  draw();
+  return wrap;
+}
+
+/* One half of "items to buy". Shows what the shop has already ticked off, and
+   leaves it editable: you can still rename or remove something you have bought. */
+function partyBuyEditor(data, key, placeholder) {
+  const wrap = h('div');
+  function draw() {
+    wrap.innerHTML = '';
+    const list = partyBuyList(data, key);
+    list.forEach((t, i) => {
+      const inp = h('input', { value: t.name || '', placeholder: placeholder,
+        oninput: e => t.name = e.target.value });
+      wrap.appendChild(h('div', { class: 'field', style: { marginBottom: '8px' } },
+        h('div', { style: { display: 'flex', gap: '8px', alignItems: 'center' } },
+          inp,
+          t.bought ? h('span', { class: 'buy-done', title: 'Bought' }, '✓') : null,
+          h('button', { class: 'del-x', type: 'button', onclick: () => {
+            if (!confirmDel('Remove this item?')) return; list.splice(i, 1); draw(); } }, '✕'))));
+    });
+    wrap.appendChild(h('button', { class: 'btn ghost', type: 'button', onclick: () => {
+      list.push({ id: uid(), name: '' }); draw(); } }, '+ Add'));
   }
   draw();
   return wrap;
@@ -2037,7 +2088,8 @@ function renderGroceryCard(doc) {
       const ttl = h('div', { class: 'ttl' },
         (t.name || '') + (t.qty ? ('  × ' + t.qty) : ''),
         t.savedImg ? h('span', { class: 'pic-tap', title: 'View photo' }, ' 📷') : null,
-        t.remarks ? h('div', { class: 'px' }, '💡 ' + t.remarks) : null);
+        t.remarks ? h('div', { class: 'px' }, '💡 ' + t.remarks) : null,
+        (t.src && t.src.party) ? h('div', { class: 'px' }, '🎉 ' + t.src.party) : null);
       if (t.savedImg) {
         ttl.style.cursor = 'pointer';
         ttl.onclick = async () => { const src = await DB.getImage(t.savedImg); if (src) openLightbox(src); else toast('No photo saved for this item'); };
@@ -2046,7 +2098,15 @@ function renderGroceryCard(doc) {
         h('div', { class: 'cb' + (t.checked ? ' on' : '') }),
         ttl,
         h('button', { class: 'row-del', type: 'button', title: 'Remove', onclick: async (e) => { e.stopPropagation(); doc.data.items.splice(i, 1); await save(); drawList(); } }, '🗑'));
-      row.querySelector('.cb').onclick = async () => { t.checked = !t.checked; t.boughtAt = t.checked ? Date.now() : null; await save(); drawList(); };
+      row.querySelector('.cb').onclick = async () => {
+        t.checked = !t.checked;
+        t.boughtAt = t.checked ? Date.now() : null;
+        await save();
+        // came from a party's "items to buy": mark it bought there too, because
+        // this row clears itself two hours from now and the tick must outlive it
+        if (t.src) await partyBought(t.src, t.checked);
+        drawList();
+      };
       listWrap.appendChild(row);
     });
   }
@@ -2262,16 +2322,41 @@ async function renderDetail(cat, item) {
         h('div', { class: 'section-title' }, title), h('ul', { class: 'bullets' }, arr.filter(Boolean).map(x => h('li', null, x)))) : null;
       a(sec('Guest list', data.guestList));
       if ((data.food || []).length) {
+        /* The prep notes are folded away: a long menu is a list of dishes, not
+           a wall of method. Only a dish that HAS notes can be opened. */
         const c = h('div', { class: 'detail-card' }, h('div', { class: 'section-title' }, 'Food menu'));
-        data.food.forEach(f => c.appendChild(h('div', { class: 'kv' },
-          h('span', { class: 'k' }, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + (f.name || '')),
-          h('span', { class: 'v' }, f.prep || ''))));
+        data.food.forEach(f => {
+          const prep = (f.prep || '').trim();
+          const body = h('div', { class: 'dish-prep', style: { display: 'none' } }, prep);
+          const chev = h('span', { class: 'chev' }, prep ? '▸' : '');
+          const row = h('div', { class: 'dish-row' },
+            h('span', null, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + (f.name || '')), chev);
+          if (prep) row.onclick = () => {
+            const open = body.style.display === 'none';
+            body.style.display = open ? '' : 'none';
+            chev.textContent = open ? '▾' : '▸';
+          };
+          else row.style.cursor = 'default';
+          c.appendChild(row); c.appendChild(body);
+        });
         a(c);
       }
       a(sec('Drinks', data.drinks));
       a(sec('To prepare', data.toPrepare));
-      a(sec('To buy', data.toBuy));
-      a(sec('Games', data.games));
+      PARTY_BUY.forEach(g => {
+        const list = partyBuyList(data, g.key).filter(t => (t.name || '').trim());
+        if (!list.length) return;
+        const got = list.filter(t => t.bought).length;
+        const c = h('div', { class: 'detail-card' },
+          h('div', { class: 'section-title' }, g.emoji + ' To buy · ' + g.label),
+          h('div', { class: 'hint', style: { marginBottom: '8px' } },
+            got + '/' + list.length + ' bought · tick them off on the grocery list'));
+        list.forEach(t => c.appendChild(h('div', { class: 'check-row' + (t.bought ? ' done' : '') },
+          h('div', { class: 'cb' + (t.bought ? ' on' : '') }),
+          h('div', { class: 'ttl' }, t.name))));
+        a(c);
+      });
+      a(sec('Activities', data.games));
       break;
     }
     case 'warranty': {
@@ -5629,6 +5714,90 @@ function dayPassed(dateStr) {
   const t = new Date(); t.setHours(0, 0, 0, 0);
   return e < t;
 }
+/* "Items to buy" is in two halves: what you pick up with the groceries, and
+   what you get anywhere else. Both go onto the household grocery list, so
+   whoever is at the shop sees the lot. */
+const PARTY_BUY = [
+  { key: 'toBuy',  label: 'Grocery',  emoji: '🛒',  ph: 'e.g. Ice cream' },
+  { key: 'toShop', label: 'Shopping', emoji: '🛍️', ph: 'e.g. Paper cups' }
+];
+/* These rows used to be plain strings. They now carry an id and a bought flag:
+   the id so a grocery row can point back at exactly one of them, and the flag
+   because a bought grocery row clears itself after two hours — the tick has to
+   live somewhere that lasts. Old strings are folded in the first time they are
+   read, so nothing already written is lost. */
+function partyBuyList(data, key) {
+  const raw = Array.isArray(data[key]) ? data[key] : [];
+  const out = [];
+  for (const x of raw) {
+    if (typeof x === 'string') { if (x.trim()) out.push({ id: uid(), name: x }); }
+    else if (x && typeof x === 'object') { if (!x.id) x.id = uid(); out.push(x); }
+  }
+  data[key] = out;
+  return out;
+}
+/* THE household grocery list: the shared one if there is one, otherwise your
+   own. The same choice renderShoppingItems makes, so both land on one list. */
+async function groceryDoc() {
+  const all = await DB.listItems('shopping');
+  const shared = all.filter(it => it._shared).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const doc = shared[0] || all.find(it => !it._shared) ||
+    { id: '_shoplist', cat: 'shopping', data: { title: 'Grocery list', items: [] } };
+  if (!doc.data) doc.data = {};
+  if (!Array.isArray(doc.data.items)) doc.data.items = [];
+  return doc;
+}
+/* Put this party's shopping onto that list. Rows are matched on the party
+   item's own id, so renaming one edits its row instead of adding a second, and
+   deleting one takes its row away. Something already bought is NOT put back:
+   its row has done its job and the tick is on the party card now. */
+async function partySyncGrocery(item) {
+  if (!item || !item.id) return false;
+  const data = item.data || {};
+  const want = [];
+  for (const g of PARTY_BUY)
+    for (const t of partyBuyList(data, g.key))
+      if ((t.name || '').trim()) want.push({ key: g.key, t: t });
+  let doc;
+  try { doc = await groceryDoc(); } catch (e) { return false; }
+  const items = doc.data.items;
+  const mine = x => x && x.src && x.src.cat === 'party' && x.src.id === item.id;
+  const live = {};
+  want.forEach(w => { live[w.t.id] = true; });
+  let changed = false;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (mine(items[i]) && !live[items[i].src.uid]) { items.splice(i, 1); changed = true; }
+  }
+  const title = (data.title || '').trim() || 'Party';
+  for (const w of want) {
+    const row = items.find(x => mine(x) && x.src.uid === w.t.id);
+    if (row) {
+      if (row.name !== w.t.name) { row.name = w.t.name; changed = true; }
+      if (row.src.party !== title) { row.src.party = title; changed = true; }
+    } else if (!w.t.bought) {
+      items.push({ name: w.t.name, checked: false,
+        src: { cat: 'party', id: item.id, key: w.key, uid: w.t.id, party: title } });
+      changed = true;
+    }
+  }
+  if (changed) { try { await DB.saveItem(doc); } catch (e) { return false; } }
+  return changed;
+}
+/* Tick something off at the shop and the party card it came from shows it
+   bought. Written onto the party itself rather than left on the grocery row,
+   which clears two hours after it is bought. */
+async function partyBought(src, on) {
+  if (!src || src.cat !== 'party' || !src.id || !src.uid) return;
+  try {
+    const it = await DB.getItem('party', src.id);
+    if (!it) return;
+    const t = partyBuyList(it.data || {}, src.key).find(x => x.id === src.uid);
+    if (!t || !!t.bought === !!on) return;
+    if (on) { t.bought = true; t.boughtAt = Date.now(); }
+    else { delete t.bought; delete t.boughtAt; }
+    await DB.saveItem(it);
+  } catch (e) {}
+}
 function partyIsArchived(it) {
   const d = it.data || {};
   return d.archived || dayPassed(d.eventDate);
@@ -7496,6 +7665,15 @@ async function editScreen(cat, id) {
   const copy = (!id && _prefill && _prefill.cat === cat) ? _prefill : null;
   _prefill = null;
   const data = item ? JSON.parse(JSON.stringify(item.data || {})) : (copy ? copy.data : {});
+  /* A new party starts shared with the same people as the grocery list, so the
+     household can see it without being set up a second time. Only a brand new
+     one: an existing party keeps whatever it was given. */
+  if (cat === 'party' && !item && !Array.isArray(data.sharedWith)) {
+    try {
+      const em = cleanEmails(((await DB.getSettings()) || {}).groceryShare || []);
+      if (em.length) data.sharedWith = em;
+    } catch (e) {}
+  }
   // ownership of a shared item (members can edit content but not the share list)
   const amOwner = !item || !item._shared || item._amOwner === true;
   const ownerUid = item ? item._ownerUid : undefined;
@@ -7519,6 +7697,9 @@ async function editScreen(cat, id) {
     if (!hasContent()) return null;
     const saved = await DB.saveItem({ id: currentId || undefined, cat, data, _ownerUid: ownerUid, _ownerEmail: ownerEmail });
     currentId = saved.id;
+    /* The party's shopping goes onto the household grocery list the moment it
+       is saved, so it is waiting for whoever reaches a shop first. */
+    if (cat === 'party') { try { await partySyncGrocery({ id: saved.id, data: data }); } catch (e) {} }
     return saved;
   }
 
