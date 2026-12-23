@@ -842,6 +842,8 @@ function buildEditor(cat, data, amOwner) {
         a(h('div', { class: 'sub-title' }, g.emoji + ' ' + g.label));
         a(partyBuyEditor(data, g.key, g.ph));
       });
+      a(h('div', { class: 'section-title' }, '📝 Notes'));
+      a(field(null, data, 'notes', { type: 'textarea', placeholder: PARTY_NOTES_PH }));
       a(h('div', { class: 'section-title' }, 'Activities'));
       a(stringList(data, 'games', 'e.g. Musical chairs'));
       break;
@@ -2462,6 +2464,7 @@ async function renderDetail(cat, item) {
         paint(!!LS.get(FOLD, {})[key]);
         a(h('div', { class: 'detail-card' }, head, body));
       });
+      a(partyNotesCard(item, cat));
       a(sec('Activities', data.games));
       break;
     }
@@ -5820,6 +5823,39 @@ function dayPassed(dateStr) {
   const t = new Date(); t.setHours(0, 0, 0, 0);
   return e < t;
 }
+/* 📝 Notes on a party: free writing, typed straight onto the party's page and
+   saved as you type (also on the edit page, same field). Each save re-reads the
+   party first and changes only the notes, so a tick from the grocery list or an
+   edit by someone it's shared with, made meanwhile, isn't written over. */
+const PARTY_NOTES_PH = 'Write anything — reminders, who brings what, ideas…';
+function partyNotesCard(item, cat) {
+  const status = h('span', { class: 'notes-status' });
+  let last = (item.data && item.data.notes) || '', timer = null, busy = Promise.resolve();
+  const ta = h('textarea', { class: 'party-notes', placeholder: PARTY_NOTES_PH }, last);
+  const save = () => {
+    clearTimeout(timer); timer = null;
+    busy = busy.then(async () => {
+      const text = ta.value;
+      if (text === last) { status.textContent = 'Saved ✓'; return; }
+      try {
+        const fresh = (await DB.getItem(cat, item.id)) || item;
+        const data = Object.assign({}, fresh.data || {}, { notes: text });
+        await DB.saveItem({ id: fresh.id, cat, data, _ownerUid: fresh._ownerUid, _ownerEmail: fresh._ownerEmail });
+        item.data = data; last = text;
+        status.textContent = 'Saved ✓';
+      } catch (e) { status.textContent = 'Not saved — check the connection'; }
+    });
+    return busy;
+  };
+  ta.addEventListener('input', () => { status.textContent = 'Saving…'; clearTimeout(timer); timer = setTimeout(save, 700); });
+  ta.addEventListener('blur', () => { if (timer) save(); });
+  // leaving the page (Back, Home, the phone's back button) before the pause still saves it
+  window.addEventListener('hashchange', () => { if (timer) save(); }, { once: true });
+  return h('div', { class: 'detail-card' },
+    h('div', { class: 'section-title notes-head' }, h('span', null, '📝 Notes'), status),
+    ta);
+}
+
 /* "Items to buy" is in two halves: what you pick up with the groceries, and
    what you get anywhere else. Both go onto the household grocery list, so
    whoever is at the shop sees the lot. */

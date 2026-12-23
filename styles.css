@@ -607,3 +607,8 @@ body.dragging-tile .cat-card { cursor: grabbing; }
 .fold-head > span:first-child { flex: 1; }
 .fold-count { text-transform: none; letter-spacing: 0; font-weight: 600; }
 .fold-chev { font-size: 18px; width: 20px; text-align: center; color: var(--text, inherit); }
+
+/* Party → 📝 Notes: free writing on the party's page, saved as you type */
+.notes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 0; }
+.notes-status { text-transform: none; letter-spacing: 0; font-weight: 600; }
+#app .party-notes { background: var(--bg-2); }
