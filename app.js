@@ -2149,6 +2149,64 @@ async function buildShoppingAddPanel(onAdd) {
 }
 
 /* render the grocery list as one card (add + tick). Sharing is configured in Settings, not here. */
+/* Two of you adding milk is two rows of milk, and a party's shopping can land
+   on something you had already written down. Nothing ever stopped that, so the
+   list grew copies. These fold them back into one.
+   Names are compared loosely — case and stray spaces do not make a new item. */
+function groceryKey(name) {
+  return String(name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+/* A row can be wanted by more than one party once rows are merged, so the link
+   back to a party is a list. Older rows carry a single `src`; both are read. */
+function rowSrcs(r) {
+  const out = [];
+  if (r && r.src) out.push(r.src);
+  if (r && Array.isArray(r.srcs)) for (const s of r.srcs) if (s) out.push(s);
+  return out;
+}
+function setSrcs(r, list) {
+  delete r.src;
+  if (list.length) r.srcs = list; else delete r.srcs;
+}
+/* Folds copies into the first one, which keeps its place in the list — that is
+   where you expect to find it. Nothing is thrown away: quantities and notes
+   that differ are carried over rather than silently dropped.
+   If any copy is still unticked the survivor is unticked, because somebody
+   still wants it. Going the other way could make an item vanish two hours
+   later when it had only just been asked for. */
+function groceryDedupe(items) {
+  const out = [], seen = new Map();
+  let merged = 0;
+  for (const r of (items || [])) {
+    if (!r) continue;
+    const k = groceryKey(r.name);
+    if (!k) { out.push(r); continue; }          // a half-typed blank row is left alone
+    const first = seen.get(k);
+    if (!first) {
+      setSrcs(r, rowSrcs(r));
+      // nobody linked it, so a person wrote it: it must survive a party dropping it
+      if (!rowSrcs(r).length) r.hand = true;
+      seen.set(k, r);
+      out.push(r);
+      continue;
+    }
+    merged++;
+    if (!r.checked && first.checked) { first.checked = false; delete first.boughtAt; }
+    if (!rowSrcs(r).length) first.hand = true;
+    const have = rowSrcs(first);
+    for (const s of rowSrcs(r))
+      if (!have.some(x => x.cat === s.cat && x.id === s.id && x.uid === s.uid)) have.push(s);
+    setSrcs(first, have);
+    for (const f of ['category', 'savedId', 'savedImg'])
+      if (!first[f] && r[f]) first[f] = r[f];
+    if (r.qty && !first.qty) first.qty = r.qty;
+    else if (r.qty && first.qty && r.qty !== first.qty) first.qty = first.qty + ' + ' + r.qty;
+    if (r.remarks && (first.remarks || '').indexOf(r.remarks) < 0)
+      first.remarks = first.remarks ? first.remarks + ' · ' + r.remarks : r.remarks;
+  }
+  return { items: out, merged: merged };
+}
+
 function renderGroceryCard(doc) {
   if (!doc.data) doc.data = {};
   if (!Array.isArray(doc.data.items)) doc.data.items = [];
@@ -2159,22 +2217,31 @@ function renderGroceryCard(doc) {
     doc.data.items = doc.data.items.filter(t => !(t.checked && t.boughtAt && (Date.now() - t.boughtAt > TWO_H)));
     return doc.data.items.length !== before;
   };
-  if (purge()) save();
+  /* Copies are folded away every time the list is drawn, so it cannot drift
+     back into duplicates while two of you are adding to it. */
+  const tidy = () => {
+    const d = groceryDedupe(doc.data.items);
+    doc.data.items = d.items;
+    return d.merged > 0;
+  };
+  const clean = () => { const a = purge(); const b = tidy(); return a || b; };
+  if (clean()) save();
 
   const card = h('div', { class: 'detail-card' });
   const listWrap = h('div');
   function drawList() {
-    if (purge()) save();
+    if (clean()) save();
     listWrap.innerHTML = '';
     const its = doc.data.items;
     listWrap.appendChild(h('div', { class: 'hint', style: { marginBottom: '8px' } }, its.filter(i => i.checked).length + '/' + its.length + ' bought · bought items clear after 2h'));
     if (!its.length) { listWrap.appendChild(h('div', { class: 'hint' }, 'No items yet — tap “+ Add item”.')); return; }
     its.forEach((t, i) => {
+      const parties = [...new Set(rowSrcs(t).map(s => s.party).filter(Boolean))];
       const ttl = h('div', { class: 'ttl' },
         (t.name || '') + (t.qty ? ('  × ' + t.qty) : ''),
         t.savedImg ? h('span', { class: 'pic-tap', title: 'View photo' }, ' 📷') : null,
         t.remarks ? h('div', { class: 'px' }, '💡 ' + t.remarks) : null,
-        (t.src && t.src.party) ? h('div', { class: 'px' }, '🎉 ' + t.src.party) : null);
+        parties.length ? h('div', { class: 'px' }, '🎉 ' + parties.join(', ')) : null);
       if (t.savedImg) {
         ttl.style.cursor = 'pointer';
         ttl.onclick = async () => { const src = await DB.getImage(t.savedImg); if (src) openLightbox(src); else toast('No photo saved for this item'); };
@@ -2189,7 +2256,7 @@ function renderGroceryCard(doc) {
         await save();
         // came from a party's "items to buy": mark it bought there too, because
         // this row clears itself two hours from now and the tick must outlive it
-        if (t.src) await partyBought(t.src, t.checked);
+        for (const s of rowSrcs(t)) await partyBought(s, t.checked);
         drawList();
       };
       listWrap.appendChild(row);
@@ -5902,26 +5969,41 @@ async function partySyncGrocery(item) {
       if ((t.name || '').trim()) want.push({ key: g.key, t: t });
   let doc;
   try { doc = await groceryDoc(); } catch (e) { return false; }
-  const items = doc.data.items;
-  const mine = x => x && x.src && x.src.cat === 'party' && x.src.id === item.id;
+  const ded = groceryDedupe(doc.data.items);
+  const items = ded.items;
+  let changed = ded.merged > 0;
+  const title = (data.title || '').trim() || 'Party';
+  const mineOn = r => rowSrcs(r).filter(s => s.cat === 'party' && s.id === item.id);
   const live = {};
   want.forEach(w => { live[w.t.id] = true; });
-  let changed = false;
+  /* Something this party no longer wants loses its link. The row only goes if
+     nothing else wants it and nobody wrote it down by hand. */
   for (let i = items.length - 1; i >= 0; i--) {
-    if (mine(items[i]) && !live[items[i].src.uid]) { items.splice(i, 1); changed = true; }
+    const r = items[i];
+    const stale = mineOn(r).filter(s => !live[s.uid]);
+    if (!stale.length) continue;
+    const kept = rowSrcs(r).filter(s => stale.indexOf(s) < 0);
+    setSrcs(r, kept);
+    changed = true;
+    if (!kept.length && !r.hand) items.splice(i, 1);
   }
-  const title = (data.title || '').trim() || 'Party';
   for (const w of want) {
-    const row = items.find(x => mine(x) && x.src.uid === w.t.id);
+    let row = items.find(r => mineOn(r).some(s => s.uid === w.t.id));
     if (row) {
       if (row.name !== w.t.name) { row.name = w.t.name; changed = true; }
-      if (row.src.party !== title) { row.src.party = title; changed = true; }
-    } else if (!w.t.bought) {
-      items.push({ name: w.t.name, checked: false,
-        src: { cat: 'party', id: item.id, key: w.key, uid: w.t.id, party: title } });
-      changed = true;
+      const s = mineOn(row).find(x => x.uid === w.t.id);
+      if (s && s.party !== title) { s.party = title; changed = true; }
+      continue;
     }
+    if (w.t.bought) continue;          // already bought: do not put it back
+    const src = { cat: 'party', id: item.id, key: w.key, uid: w.t.id, party: title };
+    // it may already be on the list by hand — join that row instead of adding a copy
+    row = items.find(r => groceryKey(r.name) === groceryKey(w.t.name));
+    if (row) setSrcs(row, rowSrcs(row).concat([src]));
+    else items.push({ name: w.t.name, checked: false, srcs: [src] });
+    changed = true;
   }
+  doc.data.items = items;
   if (changed) { try { await DB.saveItem(doc); } catch (e) { return false; } }
   return changed;
 }
