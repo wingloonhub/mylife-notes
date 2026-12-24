@@ -1678,23 +1678,74 @@ function foodPlan(data) {
   const open = rows.filter(f => !dishReadyAt(f));
   return { timed: timed, open: open, readyBy: timed.length ? dishReadyAt(timed[timed.length - 1]) : '' };
 }
-function foodPlanCard(data) {
+/* The timeline doubles as the checklist: tick a dish off here as it comes out
+   of the oven or arrives at the door. Ticking is always on — the caller only
+   passes onTick when it has to write the party back itself. */
+function foodPlanCard(data, onTick) {
   const p = foodPlan(data);
-  if (!p.timed.length && !p.open.length) return null;
+  const all = p.timed.concat(p.open);
+  if (!all.length) return null;
+  const hint = h('div', { class: 'hint', style: { marginBottom: '8px' } });
   const card = h('div', { class: 'detail-card' },
-    h('div', { class: 'section-title' }, '🍽 Food timeline'),
-    h('div', { class: 'hint', style: { marginBottom: '8px' } },
-      p.readyBy ? 'Everything ready by ' + fmtHM(p.readyBy) + (p.open.length
-          ? ' · ' + p.open.length + ' still without a time' : '')
-        : 'No times yet — add them to the dishes below.'));
-  const row = f => h('div', { class: 'plan-row' },
-    h('div', { class: 'plan-t' }, dishReadyAt(f) ? fmtHM(dishReadyAt(f)) : '—'),
-    h('div', { class: 'plan-m' },
-      h('div', { class: 'plan-n' }, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + f.name),
-      h('div', { class: 'px' }, dishWhenTxt(f))));
-  p.timed.forEach(f => card.appendChild(row(f)));
-  p.open.forEach(f => card.appendChild(row(f)));
+    h('div', { class: 'section-title' }, '🍽 Food timeline'), hint);
+  const rows = [];
+  /* Repaints in place rather than rebuilding, so a tap cannot pull the row out
+     from under the tap that made it. */
+  const paint = () => {
+    const done = all.filter(f => f.done).length;
+    hint.textContent = (p.readyBy ? 'Everything ready by ' + fmtHM(p.readyBy)
+                                  : 'No times yet — add them to the dishes below')
+      + ' · ' + done + ' of ' + all.length + ' done'
+      + (!done && p.open.length ? ' · ' + p.open.length + ' still without a time' : '');
+    rows.forEach(r => {
+      r.el.className = 'plan-row' + (r.f.done ? ' plan-done' : '');
+      r.cb.className = 'cb' + (r.f.done ? ' on' : '');
+    });
+  };
+  all.forEach(f => {
+    const cb = h('div', { class: 'cb' });
+    const el = h('div', { class: 'plan-row' }, cb,
+      h('div', { class: 'plan-t' }, dishReadyAt(f) ? fmtHM(dishReadyAt(f)) : '—'),
+      h('div', { class: 'plan-m' },
+        h('div', { class: 'plan-n' }, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + f.name),
+        h('div', { class: 'px' }, dishWhenTxt(f))));
+    cb.onclick = () => {
+      f.done = !f.done;
+      if (f.done) f.doneAt = Date.now(); else delete f.doneAt;
+      paint();
+      if (onTick) onTick();
+    };
+    rows.push({ f: f, el: el, cb: cb });
+    card.appendChild(el);
+  });
+  paint();
   return card;
+}
+
+/* The dishes themselves, with the prep notes folded away: a long menu is a
+   list of dishes, not a wall of method. Only a dish that HAS notes opens. */
+function foodMenuCard(data) {
+  const food = ((data && data.food) || []).filter(f => (f.name || '').trim());
+  if (!food.length) return null;
+  const c = h('div', { class: 'detail-card' }, h('div', { class: 'section-title' }, 'Food menu'));
+  food.forEach(f => {
+    const prep = (f.prep || '').trim();
+    const body = h('div', { class: 'dish-prep', style: { display: 'none' } }, prep);
+    const chev = h('span', { class: 'chev' }, prep ? '▸' : '');
+    const row = h('div', { class: 'dish-row' + (f.done ? ' plan-done' : '') },
+      h('div', { class: 'plan-m' },
+        h('div', { class: 'plan-n' }, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + (f.name || '')),
+        h('div', { class: 'px' }, dishWhenTxt(f))), chev);
+    if (prep) row.onclick = () => {
+      const open = body.style.display === 'none';
+      body.style.display = open ? '' : 'none';
+      chev.textContent = open ? '▾' : '▸';
+    };
+    else row.style.cursor = 'default';
+    c.appendChild(row);
+    c.appendChild(body);
+  });
+  return c;
 }
 
 function foodMenuEditor(data, onChange) {
@@ -2473,29 +2524,20 @@ async function renderDetail(cat, item) {
       const sec = (title, arr) => (arr || []).filter(Boolean).length ? h('div', { class: 'detail-card' },
         h('div', { class: 'section-title' }, title), h('ul', { class: 'bullets' }, arr.filter(Boolean).map(x => h('li', null, x)))) : null;
       a(sec('Guest list', data.guestList));
-      a(foodPlanCard(data));
-      if ((data.food || []).length) {
-        /* The prep notes are folded away: a long menu is a list of dishes, not
-           a wall of method. Only a dish that HAS notes can be opened. */
-        const c = h('div', { class: 'detail-card' }, h('div', { class: 'section-title' }, 'Food menu'));
-        data.food.forEach(f => {
-          const prep = (f.prep || '').trim();
-          const body = h('div', { class: 'dish-prep', style: { display: 'none' } }, prep);
-          const chev = h('span', { class: 'chev' }, prep ? '▸' : '');
-          const row = h('div', { class: 'dish-row' },
-            h('div', { class: 'plan-m' },
-              h('div', null, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + (f.name || '')),
-              h('div', { class: 'px' }, dishWhenTxt(f))), chev);
-          if (prep) row.onclick = () => {
-            const open = body.style.display === 'none';
-            body.style.display = open ? '' : 'none';
-            chev.textContent = open ? '▾' : '▸';
-          };
-          else row.style.cursor = 'default';
-          c.appendChild(row); c.appendChild(body);
-        });
-        a(c);
-      }
+      /* Tick dishes off on the card, so you are not editing the party while
+         you cook. The menu below is redrawn too, to stay in step. */
+      const menuHost = h('div');
+      const drawMenu = () => {
+        menuHost.innerHTML = '';
+        const m = foodMenuCard(data);
+        if (m) menuHost.appendChild(m);
+      };
+      a(foodPlanCard(data, async () => {
+        drawMenu();
+        try { await DB.saveItem(item); } catch (e) { toast('Could not save that'); }
+      }));
+      drawMenu();
+      a(menuHost);
       a(sec('Drinks', data.drinks));
       a(sec('To prepare', data.toPrepare));
       PARTY_BUY.forEach(g => {
