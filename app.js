@@ -829,12 +829,17 @@ function buildEditor(cat, data, amOwner) {
         if (c) planHost.appendChild(c);
       };
       a(planHost);
-      a(foodMenuEditor(data, drawPlan));
+      /* Renaming or adding a dish changes what a step can be tied to, so the
+         step list is redrawn alongside the timeline. */
+      const prepEd = prepStepEditor(data, () => drawPlan());
+      a(foodMenuEditor(data, () => { drawPlan(); prepEd.redraw(); }));
+      a(h('div', { class: 'section-title' }, 'Items to prepare'));
+      a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
+        'Give each one a time to finish by, and tie it to a dish if it is part of one — the sauce in the morning, the bread in the oven at six. They all show on the timeline above.'));
+      a(prepEd);
       drawPlan();
       a(h('div', { class: 'section-title' }, 'Drinks'));
       a(stringList(data, 'drinks', 'e.g. Orange juice'));
-      a(h('div', { class: 'section-title' }, 'Items to prepare'));
-      a(stringList(data, 'toPrepare', 'e.g. Balloons'));
       a(h('div', { class: 'section-title' }, 'Items to buy'));
       a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
         'Everything here is added to your household grocery list when you save, so whoever is at the shop sees it. Tick it off there and it shows as bought here.'));
@@ -1668,58 +1673,129 @@ function dishWhenTxt(f) {
   if (b) return 'Ready by ' + b;
   return 'No prep time yet';
 }
-/* Every dish in the order it happens, and the moment the last one is done —
-   so you can see the shape of the day instead of working it out dish by dish.
-   Anything without a time is listed after, not dropped: it still has to be made. */
-function foodPlan(data) {
-  const rows = ((data && data.food) || []).filter(f => (f.name || '').trim());
-  const timed = rows.filter(dishReadyAt)
-    .sort((a, b) => dishReadyAt(a).localeCompare(dishReadyAt(b)));
-  const open = rows.filter(f => !dishReadyAt(f));
-  return { timed: timed, open: open, readyBy: timed.length ? dishReadyAt(timed[timed.length - 1]) : '' };
+/* Dishes get an id the first time they are read, so a prep step stays tied to
+   its dish when you rename the dish. */
+function partyFoodList(data) {
+  if (!Array.isArray(data.food)) data.food = [];
+  for (const f of data.food) if (f && !f.id) f.id = uid();
+  return data.food;
 }
-/* The timeline doubles as the checklist: tick a dish off here as it comes out
-   of the oven or arrives at the door. Ticking is always on — the caller only
-   passes onTick when it has to write the party back itself. */
+/* "Items to prepare" was a plain list of names. Each one becomes a step with
+   no time and no dish, which is exactly what it already was. */
+function prepStepList(data) {
+  const raw = Array.isArray(data.toPrepare) ? data.toPrepare : [];
+  const out = [];
+  for (const x of raw) {
+    if (typeof x === 'string') { if (x.trim()) out.push({ id: uid(), name: x }); }
+    else if (x && typeof x === 'object') { if (!x.id) x.id = uid(); out.push(x); }
+  }
+  data.toPrepare = out;
+  return out;
+}
+function prepDishName(data, s) {
+  if (!s || !s.dish) return '';
+  const f = (data.food || []).find(x => x && x.id === s.dish);
+  return f ? (f.name || '').trim() : '';
+}
+function stepWhenTxt(data, s) {
+  const by = /^\d{2}:\d{2}$/.test(s.by || '') ? 'by ' + fmtHM(s.by) : 'no time yet';
+  const d = prepDishName(data, s);
+  return d ? 'for ' + d + ' · ' + by : by.charAt(0).toUpperCase() + by.slice(1);
+}
+/* One chronological list of everything that has to happen before people eat:
+   the dishes, and the steps that get them there. Sorted by when each is due,
+   with anything still untimed listed after rather than quietly dropped — it
+   has to happen too. */
+function foodPlan(data) {
+  const out = [];
+  for (const f of partyFoodList(data))
+    if ((f.name || '').trim())
+      out.push({ kind: 'dish', f: f, at: dishReadyAt(f), name: f.name,
+        icon: f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ', when: dishWhenTxt(f) });
+  for (const s of prepStepList(data))
+    if ((s.name || '').trim())
+      out.push({ kind: 'step', f: s, at: /^\d{2}:\d{2}$/.test(s.by || '') ? s.by : '',
+        name: s.name, icon: '↳ ', when: stepWhenTxt(data, s) });
+  const timed = out.filter(e => e.at).sort((a, b) => a.at.localeCompare(b.at));
+  const open = out.filter(e => !e.at);
+  return { timed: timed, open: open, all: timed.concat(open),
+    readyBy: timed.length ? timed[timed.length - 1].at : '' };
+}
+/* The timeline doubles as the checklist: tick a step or a dish off here as it
+   is finished. Ticking is always on — the caller only passes onTick when it has
+   to write the party back itself. */
 function foodPlanCard(data, onTick) {
   const p = foodPlan(data);
-  const all = p.timed.concat(p.open);
-  if (!all.length) return null;
+  if (!p.all.length) return null;
   const hint = h('div', { class: 'hint', style: { marginBottom: '8px' } });
   const card = h('div', { class: 'detail-card' },
-    h('div', { class: 'section-title' }, '🍽 Food timeline'), hint);
+    h('div', { class: 'section-title' }, '🍽 Food & prep timeline'), hint);
   const rows = [];
   /* Repaints in place rather than rebuilding, so a tap cannot pull the row out
      from under the tap that made it. */
   const paint = () => {
-    const done = all.filter(f => f.done).length;
+    const done = p.all.filter(e => e.f.done).length;
     hint.textContent = (p.readyBy ? 'Everything ready by ' + fmtHM(p.readyBy)
-                                  : 'No times yet — add them to the dishes below')
-      + ' · ' + done + ' of ' + all.length + ' done'
+                                  : 'No times yet — add them below')
+      + ' · ' + done + ' of ' + p.all.length + ' done'
       + (!done && p.open.length ? ' · ' + p.open.length + ' still without a time' : '');
     rows.forEach(r => {
-      r.el.className = 'plan-row' + (r.f.done ? ' plan-done' : '');
-      r.cb.className = 'cb' + (r.f.done ? ' on' : '');
+      r.el.className = 'plan-row' + (r.e.f.done ? ' plan-done' : '');
+      r.cb.className = 'cb' + (r.e.f.done ? ' on' : '');
     });
   };
-  all.forEach(f => {
+  p.all.forEach(e => {
     const cb = h('div', { class: 'cb' });
     const el = h('div', { class: 'plan-row' }, cb,
-      h('div', { class: 'plan-t' }, dishReadyAt(f) ? fmtHM(dishReadyAt(f)) : '—'),
+      h('div', { class: 'plan-t' }, e.at ? fmtHM(e.at) : '—'),
       h('div', { class: 'plan-m' },
-        h('div', { class: 'plan-n' }, (f.mode === 'buy' ? '🛍️ ' : '👨‍🍳 ') + f.name),
-        h('div', { class: 'px' }, dishWhenTxt(f))));
+        h('div', { class: 'plan-n' }, e.icon + e.name),
+        h('div', { class: 'px' }, e.when)));
     cb.onclick = () => {
-      f.done = !f.done;
-      if (f.done) f.doneAt = Date.now(); else delete f.doneAt;
+      e.f.done = !e.f.done;
+      if (e.f.done) e.f.doneAt = Date.now(); else delete e.f.doneAt;
       paint();
       if (onTick) onTick();
     };
-    rows.push({ f: f, el: el, cb: cb });
+    rows.push({ e: e, el: el, cb: cb });
     card.appendChild(el);
   });
   paint();
   return card;
+}
+
+/* Each thing to get ready, with when it must be done and which dish it belongs
+   to. Two steps can point at the same dish — the sauce in the morning, the
+   bread in the oven at six. */
+function prepStepEditor(data, onChange) {
+  const wrap = h('div');
+  const bump = () => { if (onChange) onChange(); };
+  function draw() {
+    wrap.innerHTML = '';
+    const list = prepStepList(data);
+    const dishes = partyFoodList(data).filter(f => (f.name || '').trim());
+    list.forEach((s, i) => {
+      const sel = h('select', { onchange: e => { s.dish = e.target.value; bump(); } },
+        h('option', { value: '' }, '— Not part of a dish —'),
+        ...dishes.map(f => h('option', { value: f.id, selected: s.dish === f.id ? 'selected' : null }, f.name)));
+      wrap.appendChild(h('div', { class: 'sub-item' },
+        h('div', { class: 'sub-head' },
+          h('input', { class: 'grow', placeholder: 'e.g. Garlic bread sauce', value: s.name || '',
+            oninput: e => { s.name = e.target.value; bump(); } }),
+          h('button', { class: 'del-x', type: 'button', onclick: () => {
+            if (!confirmDel('Remove this step?')) return; list.splice(i, 1); draw(); bump(); } }, '✕')),
+        h('div', { class: 'row2' },
+          h('div', { class: 'field' }, h('label', null, 'Finish by'),
+            h('input', { type: 'time', value: s.by || '',
+              oninput: e => { s.by = e.target.value; bump(); } })),
+          h('div', { class: 'field' }, h('label', null, 'Part of'), sel))));
+    });
+    wrap.appendChild(h('button', { class: 'btn ghost', type: 'button', onclick: () => {
+      list.push({ id: uid(), name: '', by: '', dish: '' }); draw(); bump(); } }, '+ Add step'));
+  }
+  wrap.redraw = draw;   // the dish dropdowns follow the menu as you change it
+  draw();
+  return wrap;
 }
 
 /* The dishes themselves, with the prep notes folded away: a long menu is a
@@ -2539,7 +2615,6 @@ async function renderDetail(cat, item) {
       drawMenu();
       a(menuHost);
       a(sec('Drinks', data.drinks));
-      a(sec('To prepare', data.toPrepare));
       PARTY_BUY.forEach(g => {
         const list = partyBuyList(data, g.key).filter(t => (t.name || '').trim());
         if (!list.length) return;
