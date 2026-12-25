@@ -849,6 +849,10 @@ function buildEditor(cat, data, amOwner) {
       });
       a(h('div', { class: 'section-title' }, '📝 Notes'));
       a(field(null, data, 'notes', { type: 'textarea', placeholder: PARTY_NOTES_PH }));
+      a(h('div', { class: 'section-title' }, '🔎 Post-mortem'));
+      a(h('div', { class: 'hint', style: { margin: '2px 2px 8px' } },
+        'For afterwards: what to do again and what to change next time. Everyone the party is shared with sees it.'));
+      a(field(null, data, 'postmortem', { type: 'textarea', placeholder: PARTY_PM_PH }));
       a(h('div', { class: 'section-title' }, 'Activities'));
       a(stringList(data, 'games', 'e.g. Musical chairs'));
       break;
@@ -1755,7 +1759,7 @@ function foodPlanCard(data, onTick) {
       e.f.done = !e.f.done;
       if (e.f.done) e.f.doneAt = Date.now(); else delete e.f.doneAt;
       paint();
-      if (onTick) onTick();
+      if (onTick) onTick(e);
     };
     rows.push({ e: e, el: el, cb: cb });
     card.appendChild(el);
@@ -2608,9 +2612,20 @@ async function renderDetail(cat, item) {
         const m = foodMenuCard(data);
         if (m) menuHost.appendChild(m);
       };
-      a(foodPlanCard(data, async () => {
+      a(foodPlanCard(data, async (e) => {
         drawMenu();
-        try { await DB.saveItem(item); } catch (e) { toast('Could not save that'); }
+        /* Write just this tick, onto the party as it stands now — the other
+           phone may have ticked something else a moment ago. */
+        const on = !!e.f.done, tid = e.f.id, nm = e.f.name, kind = e.kind;
+        try {
+          await partyPatch(item, cat, (d) => {
+            const list = kind === 'dish' ? partyFoodList(d) : prepStepList(d);
+            // by id; by name for a party written before these carried one
+            const t = list.find(x => x && x.id === tid) || list.find(x => x && (x.name || '') === nm);
+            if (!t) return false;
+            if (on) { t.done = true; t.doneAt = Date.now(); } else { delete t.done; delete t.doneAt; }
+          });
+        } catch (err) { toast('Could not save that'); }
       }));
       drawMenu();
       a(menuHost);
@@ -2648,7 +2663,8 @@ async function renderDetail(cat, item) {
         paint(!!LS.get(FOLD, {})[key]);
         a(h('div', { class: 'detail-card' }, head, body));
       });
-      a(partyNotesCard(item, cat));
+      a(partyTextCard(item, cat, 'notes', '📝 Notes', PARTY_NOTES_PH));
+      a(partyTextCard(item, cat, 'postmortem', '🔎 Post-mortem', PARTY_PM_PH));
       a(sec('Activities', data.games));
       break;
     }
@@ -6007,36 +6023,52 @@ function dayPassed(dateStr) {
   const t = new Date(); t.setHours(0, 0, 0, 0);
   return e < t;
 }
-/* 📝 Notes on a party: free writing, typed straight onto the party's page and
-   saved as you type (also on the edit page, same field). Each save re-reads the
-   party first and changes only the notes, so a tick from the grocery list or an
-   edit by someone it's shared with, made meanwhile, isn't written over. */
+/* Everything written to a party from its own page — a tick on the timeline, the
+   notes, the post-mortem — goes through here. Each write re-reads the party,
+   changes its one thing and puts that back, and the writes queue behind one
+   another, so two people on two phones (or two quick taps) can never write back
+   a stale copy of each other's work. */
+let _partyQ = Promise.resolve();
+function partyPatch(item, cat, fn) {
+  const run = _partyQ.then(async () => {
+    const fresh = (await DB.getItem(cat, item.id)) || item;
+    const data = fresh.data || {};
+    if (fn(data) === false) return false;        // nothing to change — skip the write
+    await DB.saveItem({ id: fresh.id, cat: cat, data: data, _ownerUid: fresh._ownerUid, _ownerEmail: fresh._ownerEmail });
+    return true;
+  });
+  _partyQ = run.catch(() => {});                 // one failed write must not jam the queue
+  return run;                                    // the caller still sees the failure
+}
+/* 📝 Notes, and 🔎 the post-mortem for afterwards: free writing, typed straight
+   onto the party's page and saved as you type (both are on the edit page too,
+   same fields). They are part of the party, so everyone it is shared with reads
+   and writes the same text. */
 const PARTY_NOTES_PH = 'Write anything — reminders, who brings what, ideas…';
-function partyNotesCard(item, cat) {
+const PARTY_PM_PH = 'Afterwards — what worked, what you would do differently, whether the food was enough, who to thank…';
+function partyTextCard(item, cat, key, title, ph) {
   const status = h('span', { class: 'notes-status' });
-  let last = (item.data && item.data.notes) || '', timer = null, busy = Promise.resolve();
-  const ta = h('textarea', { class: 'party-notes', placeholder: PARTY_NOTES_PH }, last);
+  let last = (item.data && item.data[key]) || '', timer = null;
+  const ta = h('textarea', { class: 'party-notes', placeholder: ph }, last);
   const save = () => {
     clearTimeout(timer); timer = null;
-    busy = busy.then(async () => {
-      const text = ta.value;
-      if (text === last) { status.textContent = 'Saved ✓'; return; }
-      try {
-        const fresh = (await DB.getItem(cat, item.id)) || item;
-        const data = Object.assign({}, fresh.data || {}, { notes: text });
-        await DB.saveItem({ id: fresh.id, cat, data, _ownerUid: fresh._ownerUid, _ownerEmail: fresh._ownerEmail });
-        item.data = data; last = text;
-        status.textContent = 'Saved ✓';
-      } catch (e) { status.textContent = 'Not saved — check the connection'; }
+    const text = ta.value;
+    if (text === last) { status.textContent = 'Saved ✓'; return Promise.resolve(); }
+    last = text;
+    return partyPatch(item, cat, (d) => { d[key] = text; }).then(() => {
+      if (item.data) item.data[key] = text;      // one object, so the page keeps reading the same thing
+      status.textContent = 'Saved ✓';
+    }, () => {
+      last = null;                               // so the next pause tries again
+      status.textContent = 'Not saved — check the connection';
     });
-    return busy;
   };
   ta.addEventListener('input', () => { status.textContent = 'Saving…'; clearTimeout(timer); timer = setTimeout(save, 700); });
   ta.addEventListener('blur', () => { if (timer) save(); });
   // leaving the page (Back, Home, the phone's back button) before the pause still saves it
   window.addEventListener('hashchange', () => { if (timer) save(); }, { once: true });
   return h('div', { class: 'detail-card' },
-    h('div', { class: 'section-title notes-head' }, h('span', null, '📝 Notes'), status),
+    h('div', { class: 'section-title notes-head' }, h('span', null, title), status),
     ta);
 }
 
@@ -6465,12 +6497,9 @@ function myschedEndedOn(d) {
 }
 async function renderMySchedScreen(listEl, items, sub) {
   if (await migrateToMySched()) { try { items = await DB.listItems('mysched'); } catch (e) {} }
-  // housekeeping: cards sitting in Past for over 3 months are deleted automatically
-  const cutoff = new Date(); cutoff.setMonth(cutoff.getMonth() - 3);
-  const cutStr = localDateStr(cutoff);
-  const stale = items.filter(it => { if (!myschedIsArchived(it)) return false; const e = myschedEndedOn(it.data || {}); return !!(e && e < cutStr); });
-  for (const s of stale) { try { await DB.deleteItem('mysched', s.id); } catch (e) {} }
-  if (stale.length) items = items.filter(it => !stale.includes(it));
+  /* Nothing in Past is ever removed. It used to delete cards that had been
+     there over three months; a schedule you have finished with is still a
+     record of it, and it only ever goes when you delete it yourself. */
   // chronological: sort by next occurrence (recurring) / event time (one-time)
   const nextMs = it => {
     const d = it.data || {};
@@ -7995,6 +8024,20 @@ async function enrichRowDistance(it, row, posP) {
   else { const main = row.querySelector('.main'); if (main) main.appendChild(h('div', { class: 'meta' }, txt)); }
 }
 
+/* Take `fresh` as it stands, and lay over it only the fields that changed in
+   this form (`mine` against `orig`, the copy it opened with). A field nobody
+   touched here keeps whatever the other person has made of it. */
+function mergeChangedKeys(orig, mine, fresh) {
+  const out = Object.assign({}, fresh || {});
+  const keys = new Set(Object.keys(mine || {}).concat(Object.keys(orig || {})));
+  for (const k of keys) {
+    const before = JSON.stringify((orig || {})[k]), now = JSON.stringify((mine || {})[k]);
+    if (before === now) continue;                    // untouched here — keep what is there now
+    if (!(k in (mine || {}))) delete out[k]; else out[k] = mine[k];
+  }
+  return out;
+}
+
 /* ----- EDITOR ----- */
 async function editScreen(cat, id) {
   await loadFriends(); // so share boxes can offer the saved-friends dropdown
@@ -8006,6 +8049,8 @@ async function editScreen(cat, id) {
   const copy = (!id && _prefill && _prefill.cat === cat) ? _prefill : null;
   _prefill = null;
   const data = item ? JSON.parse(JSON.stringify(item.data || {})) : (copy ? copy.data : {});
+  // what the card said when this form opened — see mergeChangedKeys
+  const orig = item ? JSON.parse(JSON.stringify(item.data || {})) : {};
   /* A new party starts shared with the same people as the grocery list, so the
      household can see it without being set up a second time. Only a brand new
      one: an existing party keeps whatever it was given. */
@@ -8040,11 +8085,23 @@ async function editScreen(cat, id) {
   };
   async function saveNow() {
     if (gone || !hasContent()) return null;
-    const saved = await DB.saveItem({ id: currentId || undefined, cat, data, _ownerUid: ownerUid, _ownerEmail: ownerEmail });
+    let payload = data;
+    /* A party is open on two phones more often than not, and this form saves
+       itself every few keystrokes — so it writes back only the fields this
+       person actually changed and takes the rest as it stands now. Otherwise a
+       note or a tick added on the other phone while this form sat open would be
+       quietly undone by the next keystroke. */
+    if (cat === 'party' && currentId) {
+      try {
+        const fresh = await DB.getItem(cat, currentId);
+        if (fresh) payload = mergeChangedKeys(orig, data, fresh.data || {});
+      } catch (e) {}
+    }
+    const saved = await DB.saveItem({ id: currentId || undefined, cat, data: payload, _ownerUid: ownerUid, _ownerEmail: ownerEmail });
     currentId = saved.id;
     /* The party's shopping goes onto the household grocery list the moment it
        is saved, so it is waiting for whoever reaches a shop first. */
-    if (cat === 'party') { try { await partySyncGrocery({ id: saved.id, data: data }); } catch (e) {} }
+    if (cat === 'party') { try { await partySyncGrocery({ id: saved.id, data: payload }); } catch (e) {} }
     return saved;
   }
 
@@ -8295,18 +8352,38 @@ let _liveUnsub = null;
 function stopLive() { if (_liveUnsub) { try { _liveUnsub(); } catch (e) {} _liveUnsub = null; } }
 function startLive(renderFn) {
   stopLive();
-  let first = true;
-  _liveUnsub = DB.watchShared(() => {
-    if (first) { first = false; return; } // initial snapshot is the data we just rendered
-    if (Date.now() - _lastLocalWrite < 2500) return; // my own change — already shown in place, don't rebuild
+  let first = true, pending = false, timer = null;
+  const typing = () => {
     const ae = document.activeElement;
-    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) return; // don't clobber active typing
+    return !!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable));
+  };
+  const run = () => {
+    pending = false;
     const y = window.scrollY; // a remote change: re-render but keep the scroll position
     _suppressScroll = true;
     Promise.resolve(renderFn()).finally(() => {
       setTimeout(() => { window.scrollTo(0, y); _suppressScroll = false; }, 80);
     });
+  };
+  /* A change that arrives while you are typing is held, not thrown away: it is
+     drawn once you stop, after a pause long enough for your own last words to
+     have been saved. Otherwise the two of you keep different pages. */
+  const later = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (pending && !typing()) run(); }, 1800);
+  };
+  const unsub = DB.watchShared(() => {
+    if (first) { first = false; return; } // initial snapshot is the data we just rendered
+    if (typing()) { pending = true; later(); return; } // don't clobber active typing
+    if (Date.now() - _lastLocalWrite < 2500) return; // my own change — already shown in place, don't rebuild
+    run();
   });
+  document.addEventListener('focusout', later);
+  _liveUnsub = () => {
+    try { unsub(); } catch (e) {}
+    document.removeEventListener('focusout', later);
+    clearTimeout(timer);
+  };
 }
 
 /* ============================================================
